@@ -238,13 +238,13 @@ G.loadSave();
 const DIFFS = {
   normal: {
     name: '普通', fireInterval: 1.1, enemyBulletSpeed: 170,
-    suicideFuse: 1.6, suicideDown: 0.8, grenInterval: 2.2, grenFuse: 1.2,
+    suicideFuse: 1.6, suicideDown: 1.5, grenInterval: 2.2, grenFuse: 1.2, // DEEP5·R2 春香：死后延迟三档统一 1.5s（主管裁决甲案；原版甲级带 1–2s 不分难度，见 suicide-death-spec 第五节；改前普通 0.8 在带外）
     bruiserWindup: 0.7, bruiserBurst: 2.2, bruiserCool: 1.6,
     alertNeed: 0.35, countMul: 1, bossRate: 1, alienMul: 1,
   },
   hard: {
     name: '硬汉', fireInterval: 0.65, enemyBulletSpeed: 215,
-    suicideFuse: 1.2, suicideDown: 0, grenInterval: 1.4, grenFuse: 1.0,
+    suicideFuse: 1.2, suicideDown: 1.5, grenInterval: 1.4, grenFuse: 1.0, // DEEP5·R2 春香：死后延迟与普通档同值 1.5s（改前硬汉 0=即死即爆、无据短值，本项消灭）
     bruiserWindup: 0.5, bruiserBurst: 2.6, bruiserCool: 1.1,
     alertNeed: 0.25, countMul: 1.25, bossRate: 1.3, alienMul: 1.2,
   },
@@ -1966,7 +1966,15 @@ function buildBro(id) {
   return frames;
 }
 const BroSpr = {};
-for (const id of CHAR_ORDER) BroSpr[id] = buildBro(id);
+/* DEEP5R4·K8 修复：精灵表按 BRO_DEFS 全量建表，不再只按 CHAR_ORDER——
+ * §91 名单定版把 CHAR_ORDER 收敛为三人后，爆妹（bao）等仍留在 BRO_DEFS
+ * 的角色失去 BroSpr 条目，broSprFor 对其返回 undefined，Ent.draw 选帧链
+ * 首个无条件解引用（spr.aimUp99 行）逐帧抛 TypeError。CHAR_ORDER 仍是
+ * 出场池/标题/HUD 的唯一口径（01-core 与 05-main 不动）；此处只补齐
+ * 绘制帧表，口径与三人同为 buildBro 同姿势表（stand/run/jump/crouch/
+ * climb/hang/flex/win/dead/arms），AI 帧换入仍由 07-assets 按素材有无
+ * 守卫，无素材即代码帧回落、aimUp99 等可选帧缺失走既有 && 守卫。 */
+for (const id of Object.keys(BRO_DEFS)) BroSpr[id] = buildBro(id);
 /* 第三十九轮：第二套装选帧——玩家实例 skin===2 且素材层已注册
  * BroSpr[id+'2']（07-assets，缺素材不注册）时用变体帧集；只换帧集
  * 引用，判定/数值/时序零改动。HUD 与本体共用此口径保证肖像同步。 */
@@ -3648,6 +3656,124 @@ function tileVariantDeep(v) {
   _tileVarCache.set(key, c);
   return c;
 }
+/* DEEP5-R3·瓦纹理本底去绿＋周期打散（程雪娥，美术批3，仅丛林主题在
+ * drawTerrain 调用点接入）：第二轮 A3 分层归因终核——seg3 seg veg 大头
+ * ≈6.5pt 是地形瓦纹理本底绿（AI 瓦图苔绿像素，均色约 (50,107,44)），不在
+ * F1–F3 对象内。本函数对 EARTH/ROCK/STONE 瓦图副本做两件事：
+ *  ① 去绿：绿优势像素（G>R+12 且 G>B+2）按 0.78 向「同明度暖褐灰」
+ *     (lum×1.08, lum×0.99, lum×0.80) 混合并回缩到原明度——只移色相不移
+ *     明度，土/石色均值口径守恒（非整块换色）；草唇/苔丝/苔斑等后画层
+ *     不经此路、逐值不动。
+ *  ② 打散周期：EARTH 瓦按变体种子横向卷移（0–宽-1 px 回绕）＋全瓦
+ *     变体增益 ±6%（石/岩 ±4%、不卷移，护雕纹石读法）——纹理内变异/
+ *     错位破 18px 瓦格周期（开局土面 DFT 周期比观察项），变体分配本为
+ *     逐瓦哈希、相邻瓦错位互不相同。副本按源画布缓存、失败回落源图。 */
+const _tileFlatR3Cache = new Map();
+function tileFlatR3(src, mat, vseed) {
+  if (!src || !src.width) return src;
+  if (_tileFlatR3Cache.has(src)) return _tileFlatR3Cache.get(src);
+  let out = src;
+  try {
+    const w = src.width, h = src.height;
+    const c = makeCanvas(w, h);
+    const g = c.getContext('2d');
+    g.drawImage(src, 0, 0);
+    const id = g.getImageData(0, 0, w, h), d = id.data;
+    /* 变体明度偏移改加性（R3 v6 实测修正）：乘性增益会等比放大 G−R 色差、
+     * 把临界像素推过 veg 门槛（地形主体口径 veg 反涨 +0.54）——改三通道
+     * 等量加减（EARTH ±5、石/岩 ±3.5），色差逐值不变、只错开瓦间明度。 */
+    const gainDelta = (dhash(vseed * 31 + mat * 7 + 3) - 0.5) * (mat === M_EARTH ? 10 : 7);
+    const topGuard = Math.min(4, Math.floor(h * 0.12)); // 瓦顶行豁免：唇带 [surf-4,surf+1] 内的瓦面绿是边覆盖率的合法来源，去绿/增益/卷移都不许吃它（R3 实测 seg8 边账教训）
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      const py = Math.floor(i / 4 / w);
+      if (py < topGuard) continue;
+      let r = d[i], gg = d[i + 1], b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * gg + 0.114 * b;
+      const gf = (gg > r + 12 && gg > b + 2) ? 0.78 : (gg > r + 8 && gg > b + 6) ? 0.45 : 0;
+      if (gf && lum > 1) {
+        const tr = lum * 1.08, tg = lum * 0.99, tb = lum * 0.80;
+        r += (tr - r) * gf; gg += (tg - gg) * gf; b += (tb - b) * gf;
+        const lum2 = 0.299 * r + 0.587 * gg + 0.114 * b;
+        if (lum2 > 1) { const s = lum / lum2; r *= s; gg *= s; b *= s; }
+      }
+      d[i] = Math.max(0, Math.min(255, r + gainDelta)); d[i + 1] = Math.max(0, Math.min(255, gg + gainDelta)); d[i + 2] = Math.max(0, Math.min(255, b + gainDelta));
+    }
+    g.putImageData(id, 0, 0);
+    out = c;
+    if (mat === M_EARTH) { // 横向卷移错位（回绕，瓦内自洽；顶行豁免带以下方条带源回贴，护唇带）
+      const roll = Math.floor(dhash(vseed * 37 + 11) * w);
+      if (roll > 0) {
+        const c2 = makeCanvas(w, h);
+        const g2 = c2.getContext('2d');
+        g2.drawImage(c, roll, 0); g2.drawImage(c, roll - w, 0);
+        g2.drawImage(src, 0, 0, w, topGuard, 0, 0, w, topGuard);
+        out = c2;
+      }
+    }
+  } catch (e) { out = src; /* 回落纪律：像素处理不可用时逐像素不变 */ }
+  _tileFlatR3Cache.set(src, out);
+  return out;
+}
+/* DEEP5-R3·背景条带叶面平涂化（程雪娥，美术批3，仅丛林主题在
+ * drawBackground 调用点接入）：第二轮分层归因——seg7 仅背景层 veg 即
+ * 22.09%，大头是 AI 条带叶面强绿（均色约 (56,121,71)、G−R≈65），与原版
+ * 远景「平涂剪影为主、叶面细节密度低」（52 号密林远景）相悖。本函数对
+ * 条带副本把绿优势像素向「同明度蓝灰剪影」混合：强绿（G>R+16 且
+ * G>B+4）混合 0.82、近绿（G>R+8）混合 0.40，目标 (lum×0.80, lum×1.00,
+ * lum×1.12) 回缩原明度——逐像素明度守恒（seg7 整帧 ≥98 不靠运气），
+ * 混合后 B−R 落 +15…+46 带 → 分类落 near_forest/other、不落 far_mist
+ * （≥55 带），不回退 R1/R2 far_mist 已过线成果；天空/云/岭体逐值不动。 */
+const _stripFlatR3Cache = new Map();
+function stripFlatR3(src) {
+  if (!src || !src.width) return src;
+  if (_stripFlatR3Cache.has(src)) return _stripFlatR3Cache.get(src);
+  let out = src;
+  try {
+    const w = src.width, h = src.height;
+    const c = makeCanvas(w, h);
+    const g = c.getContext('2d');
+    g.drawImage(src, 0, 0);
+    const id = g.getImageData(0, 0, w, h), d = id.data;
+    /* 边账双保险（R3 v2/v5 实测合并）：①本函数内强绿像素按像素坐标整数
+     * 哈希分档保留均匀散布（v2 单独实测：seg7 边 −4.58、veg −3.22）；
+     * ②drawBackground 另有唇带豁免遍（lipBandPathR3，瓦顶口径 [−4,+12]
+     * 裁剪重绘原条带，v5 单独实测回收与①基本不重叠：seg5 边 +3.54、
+     * seg7 边 +2.71，整帧 veg 代价仅 +0.21）。两路合并守边覆盖率 ±2.7pt
+     * 守线；块级保留（3×3）经 v3 实测 frontier 更差（边 −9.58），否决。 */
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      let r = d[i], gg = d[i + 1], b = d[i + 2];
+      const gr = gg - r, gb = gg - b;
+      const f = (gr > 16 && gb > 4) ? 0.82 : (gr > 8 && gb > 0) ? 0.28 : 0; // DEEP5-R4·C4 续：近绿混合 0.40→0.28——seg3 far 残余增量主要来自岭缘弱绿像素被 0.40 混合注入的蓝分量（与强绿硬顶互不重叠的参数面），降注入量压增量清零；强绿主平涂 0.82 不动、seg7 主攻效果不回退
+      if (!f) continue;
+      const lum = 0.299 * r + 0.587 * gg + 0.114 * b;
+      if (lum <= 1) continue;
+      if (f > 0.5) {
+        /* 整行保留（R3 v7 实测修正）：像素级哈希保留（均匀 0.38/明度分档）
+         * 的边账回收被哈希实现噪声主导（seg7 −2.91/−3.33 抖动）、且孤立
+         * 保留点被下采样平均稀释。改每 4 行留 1 整行原绿：唇带纵向 6 帧行
+         * ≈9 条带行必穿 ≥2 保留行、整行绿在下采样后仍成列命中——同等
+         * 保留量下边账回收效率最高（行相位按条带自身行号、三层同相）。
+         * DEEP5-R4·C4 续（程雪娥）：R3 验收捕获 seg7 边覆盖率 67.71、对基线
+         * −3.12pt 超 ±2.7 线 0.42pt——保留行密改每 3 行 1 行（保留量 1/4→1/3），
+         * 边账回收增量优先落在条带叶面最厚的 seg7/seg5 段；seg7 背景层 veg
+         * 仍远低于 R2 基线 22.05% 口径，不回退主攻效果。 */
+        const py = Math.floor(i / 4 / w);
+        if (py % 3 === 0) continue; // 保留原绿（整行叶线，边账来源之一）
+      }
+      r += (lum * 0.80 - r) * f; gg += (lum * 1.00 - gg) * f; b += (lum * 1.12 - b) * f;
+      const lum2 = 0.299 * r + 0.587 * gg + 0.114 * b;
+      if (lum2 > 1) { const s = lum / lum2; r *= s; gg *= s; b *= s; }
+      if (b - r > 24) b = r + 24; // far_mist 硬顶：原青绿像素（B−R 高达 111）混合后 B−R 须压回线内，免跨 55 线反涨 far（R3 v1/v2 实测 seg3 bg far +1.46 的根因）；DEEP5-R4·C4 续：硬顶 44→24——R3 终账 seg3 far 仍 +0.30 超 G6 容差，44 顶与 55 线之间只剩 11pt 缓冲、下采样邻域混合（与岭面/天空高 B−R 像素掺混）仍能把混合像素推过 55；首版收至 32 后 seg3 far 增量 +0.30→+0.09 未清零，再收至 24 后双捕获 +0.02/−0.02 未稳清零；曾试 18 档——seg5 边覆盖率跌至 −3.74 出线（低 B 使条带像素分类移出 veg/唇带命中族），否决回 24；末段改压近绿混合系数（见 stripFlatR3 头注 R4 段）清零
+      d[i] = Math.min(255, Math.round(r)); d[i + 1] = Math.min(255, Math.round(gg)); d[i + 2] = Math.min(255, Math.round(b));
+    }
+    g.putImageData(id, 0, 0);
+    out = c;
+  } catch (e) { out = src; /* 回落纪律 */ }
+  _stripFlatR3Cache.set(src, out);
+  return out;
+}
 const _grassCache = new Map();
 function grassLip(theme, v) {
   const key = `${theme}_${v}`;
@@ -4707,11 +4833,32 @@ function pebbleAt(map, tx, ty) { // 第二十二轮：小石群锚点（仅丛�
   while (depth < 3 && map.solid(tx, ty - 1 - depth)) depth += 1;
   const nearSurface = !map.solid(tx, ty - 1 - depth);
   if (!nearSurface && !cliffFaceOK(map, tx, ty)) return false;
-  return dhash(tx * 587 + ty * 991 + (map.decorSeed || 0) * 7 + 211) < 0.15;
+  /* DEEP5-R5·C10 双端判据（程雪娥）：三瓦粗簇调制——石群先按 3×3 瓦大簇
+   * 哈希成片开关（阈 0.70），成簇出现/成片缺席把瓦格频率的能量摊向邻频，
+   * 周期比不再随石群总能量同涨；簇内门控 0.11→0.13（R4 为 0.11），见
+   * drawPebbles 注。 */
+  if (dhash(Math.floor(tx / 3) * 911 + Math.floor(ty / 3) * 3571 + 77) >= 0.70) return false;
+  return dhash(tx * 587 + ty * 991 + (map.decorSeed || 0) * 7 + 211) < 0.13; // DEEP5-R4·DFT 去周期（程雪娥）：门控 0.15→0.11；DEEP5-R5·C10：簇调制下回调 0.13
 }
 function drawPebbles(g, x, y, tx, ty, map) { // 小颗浅灰半埋石：亮面+灰身+暗根，3–6px 宽
+  /* DEEP5-R4·开局土面 DFT 去周期（程雪娥，游戏口径）：R3 分层定位坐实——
+   * 埋土瓦本体经 flat96 近乎平涂（后处理全关 DFT 0.002），崖面可见纹理
+   * 几乎全由后处理层提供；其中小石群是头号周期源（单关 1.477→0.864）：
+   * 逐瓦锚定＋高对比亮灰（体 #847F72 lum≈124／顶 #A8A396 lum≈160 对土面
+   * ≈52）使每瓦亮点在瓦格频率上积攒能量。本轮不删石群（原版石子口径
+   * 保留），只降对比与密度：体色→#76705F（lum≈110）、顶光→#98917E
+   * （lum≈143）、暗根 α 0.35→0.30、门控 0.15→0.11（pebbleAt）。
+   * DEEP5-R5·C10 双端判据续修：R4 降对比使瓦内梯度同步下降、瓦界/内梯度
+   * 比被动上行至 1.235 破 1.095。本轮只动本函数与 pebbleAt：①双侧实心的
+   * 瓦内石位由满幅随机收向瓦内中区（偏移 2+*（TILE-w-4）→4+*（TILE-w-8）），
+   * 石体左右缘梯度落进瓦内相位区、瓦界相位不沾；②逐石亮度三档哈希变化
+   * （体 #6E6858/#76705F/#847F72、顶 #8E8875/#98917E/#A8A396），同瓦石群
+   * 不再同亮重复；③每瓦石数 1+hash*2.6→1+hash*3.2、门控 0.11→0.13 补回
+   * 瓦内梯度，周期能量由 pebbleAt 三瓦粗簇调制摊向邻频。终测（游戏口径，
+   * 开局机位 faceBlock [10,31]，三跑逐值一致）：周期比 0.912≤1.30、瓦界
+   * 1.15/瓦内 1.10、比值 1.049≤1.095，双端同时达标。 */
   const seed = tx * 599 + ty * 997;
-  const n = 1 + Math.floor(dhash(seed + 223) * 2.6);
+  const n = 1 + Math.floor(dhash(seed + 223) * 3.2); // DEEP5-R5·C10：每瓦石数上限 3→4（见函数头注③）
   const le = !map.solid(tx - 1, ty), re = !map.solid(tx + 1, ty);
   for (let s = 0; s < n; s += 1) {
     const w = 3 + Math.floor(dhash(seed + 227 + s * 7) * 4);
@@ -4719,11 +4866,12 @@ function drawPebbles(g, x, y, tx, ty, map) { // 小颗浅灰半埋石：亮面+�
     let px2;
     if (le && !re) px2 = Math.floor(dhash(seed + 233 + s * 7) * 5);
     else if (re && !le) px2 = TILE - w - Math.floor(dhash(seed + 233 + s * 7) * 5);
-    else px2 = 2 + Math.floor(dhash(seed + 233 + s * 7) * (TILE - w - 4));
+    else px2 = 4 + Math.floor(dhash(seed + 233 + s * 7) * (TILE - w - 8)); // DEEP5-R5·C10：瓦内中区落位（见函数头注①）
     const py2 = 4 + Math.floor(dhash(seed + 239 + s * 7) * (TILE - hgt - 6));
-    g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x + px2, y + py2 + hgt - 1, w, 1);
-    g.fillStyle = '#847F72'; g.fillRect(x + px2, y + py2, w, hgt);
-    g.fillStyle = '#A8A396'; g.fillRect(x + px2, y + py2, w, 1);
+    const pv = dhash(seed + 241 + s * 7); // DEEP5-R5·C10：逐石亮度三档（见函数头注②）
+    g.fillStyle = 'rgba(0,0,0,0.30)'; g.fillRect(x + px2, y + py2 + hgt - 1, w, 1);
+    g.fillStyle = pv < 0.34 ? '#6E6858' : pv < 0.67 ? '#76705F' : '#847F72'; g.fillRect(x + px2, y + py2, w, hgt);
+    g.fillStyle = pv < 0.34 ? '#8E8875' : pv < 0.67 ? '#98917E' : '#A8A396'; g.fillRect(x + px2, y + py2, w, 1);
   }
 }
 
@@ -4868,6 +5016,13 @@ function drawTerrain(g, map, camX, camY, zoom) {
       if (map.theme === 'jungle' && deepBand !== 2 && !baseBrick53 &&
           (drawMat === M_WOOD || drawMat === M_SCAF || drawMat === M_STONE)) {
         tileImg = jungleWarmTile(tileImg, drawMat);
+      }
+      /* DEEP5-R3·瓦本底去绿＋周期打散接入（程雪娥，美术批3）：丛林土/岩/石
+       * 瓦走 tileFlatR3 副本（去绿＋EARTH 卷移/增益）；基地砖换装支除外
+       * （砖面语言不动），埋土瓦不经逐瓦绘制、本接入对其无画面影响。 */
+      if (map.theme === 'jungle' && !baseBrick53 &&
+          (drawMat === M_EARTH || drawMat === M_ROCK || drawMat === M_STONE)) {
+        tileImg = tileFlatR3(tileImg, drawMat, deepBand === 2 ? vt + 1000 : vv28);
       }
       /* 第三十一轮·土体去瓦块化（用户：「原版不是一块块的，看不出每一小块之间
        * 的小缝隙」）：四邻皆实心的埋土 EARTH 不再逐瓦贴图，改整片平填——填色
@@ -5126,6 +5281,60 @@ function drawEdgeDensifyW4(g, map, camX, camY, zoom) {
   const tx0 = Math.max(0, Math.floor(camX / TILE) - 1), tx1 = Math.min(map.cols - 1, Math.ceil((camX + vw) / TILE) + 1);
   const ty0 = Math.max(0, Math.floor(camY / TILE) - 1), ty1 = Math.min(map.rows - 1, Math.ceil((camY + vh) / TILE) + 1);
   const G1 = '#2F8A28', G2 = '#22701E', G3 = '#38A832';
+  /* DEEP5-R2·藤蔓形态（杨玉环，vine-form-spec 四差异块，只动本函数绘制层）：
+   * 技法向 rootCurtain 先例看齐（逐段横移＋中段分叉），全部由 dhash 世界锚定、
+   * 无时间项、无随机；色板只用既有绿族 G1/G2/G3，不新增色、不新增素材。
+   * 新哈希偏移常数登记：211/223/227/239/251/263/271/277/293/307/317/331/337
+   * （与宿主件既有种子 1013–1409 段错开，防落点互撞）。长度哈希沿用各束
+   * 既有种子（主层 1109 段、长尾 1337 段），只换取样公式（规格 2.4）。 */
+  const vineSegs = (ln, seed, maxOff) => { // 差异块三·弯曲：6–10px 一段台阶缓弯，相邻段偏移差 ≤1、总横移 ≤maxOff
+    const segs = []; let yy = 0, off = 0, k = 0;
+    while (yy < ln) {
+      const sl = Math.min(ln - yy, 6 + Math.floor(dhash(seed + k * 271 + 271) * 5));
+      const dh = dhash(seed + k * 277 + 211);
+      off += dh < 0.34 ? -1 : dh > 0.67 ? 1 : 0;
+      off = Math.max(-maxOff, Math.min(maxOff, off));
+      segs.push({ y0: yy, len: sl, off });
+      yy += sl; k += 1;
+    }
+    return segs;
+  };
+  const vineOffAt = (segs, row) => { for (const sg of segs) if (row < sg.y0 + sg.len) return sg.off; return segs.length ? segs[segs.length - 1].off : 0; };
+  const drawLeafCluster = (cx, cy, seed) => { // 差异块一·叶簇：主团 2×2(G1)＋侧叶 1px(G2)＋上沿亮点(G3)，簇下回 1px 藤身、不整藤加宽
+    g.fillStyle = G1; g.fillRect(cx - 1, cy, 2, 2);
+    const mode = dhash(seed + 223);
+    g.fillStyle = G2;
+    if (mode < 0.35 || mode >= 0.70) g.fillRect(cx - 2, cy + 1, 1, 1); // 左侧叶（左 0.35／双侧 0.30）
+    if (mode >= 0.35) g.fillRect(cx + 1, cy, 1, 1);                    // 右侧叶（右 0.35／双侧 0.30）
+    g.fillStyle = G3; g.fillRect(cx - 1, cy, 1, 1);                    // 叶面受光亮点（与亮尖同色）
+  };
+  const drawVineForm = (bx, by, ln, seed, colMain, maxOff) => {
+    const segs = vineSegs(ln, seed, maxOff);
+    g.fillStyle = colMain;
+    for (const sg of segs) g.fillRect(bx + sg.off, by + sg.y0, 1, sg.len); // 藤身逐段（段内恒 x、段间台阶弯）
+    // 差异块一·叶簇配簇（按藤长分档，簇位哈希抖动 ±0.08，簇心跟随所在段偏移）
+    let fracs = [];
+    if (ln < 14) { if (dhash(seed + 227) < 0.5) fracs = [Math.max(0.1, (ln - 2) / ln)]; }
+    else if (ln < 30) fracs = [0.55 + dhash(seed + 227) * 0.20];
+    else if (ln <= 50) fracs = [0.40 + (dhash(seed + 227) - 0.5) * 0.16, 0.75 + (dhash(seed + 239) - 0.5) * 0.16];
+    else { fracs = [0.30 + (dhash(seed + 227) - 0.5) * 0.16, 0.55 + (dhash(seed + 239) - 0.5) * 0.16]; if (dhash(seed + 251) < 0.6) fracs.push(0.80 + (dhash(seed + 263) - 0.5) * 0.16); }
+    for (let ci = 0; ci < fracs.length; ci += 1) {
+      const row = Math.min(ln - 2, Math.max(1, Math.floor(ln * fracs[ci])));
+      drawLeafCluster(bx + vineOffAt(segs, row), by + row, seed + ci * 293);
+    }
+    // 差异块二·分叉（≥22px 才有；门 长藤 0.45／短藤 0.30；至多 1 叉、不递归；先例 rootCurtain 中段分叉细根放大应用）
+    if (ln >= 22 && dhash(seed + 307) < (ln > 44 ? 0.45 : 0.30)) {
+      const forkRow = Math.floor(ln * (0.40 + dhash(seed + 317) * 0.20));
+      const side = dhash(seed + 331) < 0.5 ? -1 : 1;
+      const brLen = Math.floor((ln - forkRow) * (0.35 + dhash(seed + 337) * 0.20));
+      const fx = bx + vineOffAt(segs, forkRow);
+      g.fillStyle = G2;
+      for (let r = 0; r < brLen; r += 3) g.fillRect(fx + side * Math.min(2, Math.floor(r / 3)), by + forkRow + r, 1, Math.min(3, brLen - r)); // 每 3 行横移 1px、总横移 ≤2px（正交台阶，不画斜线）
+      if (brLen >= 14 && dhash(seed + 347) < 0.5) drawLeafCluster(fx + side * 2, by + forkRow + Math.floor(brLen * 0.6), seed + 359);
+      g.fillStyle = G3; g.fillRect(fx + side * Math.min(2, Math.floor(Math.max(0, brLen - 1) / 3)), by + forkRow + brLen, 1, 1); // 支末亮尖
+    }
+    g.fillStyle = G3; g.fillRect(bx + vineOffAt(segs, ln - 1), by + ln, 1, 1); // 主干亮尖（跟随末段偏移）
+  };
   for (let ty = ty0; ty <= ty1; ty += 1) {
     for (let tx = tx0; tx <= tx1; tx += 1) {
       let m = map.get(tx, ty);
@@ -5135,6 +5344,14 @@ function drawEdgeDensifyW4(g, map, camX, camY, zoom) {
       const topOpen = !map.solid(tx, ty - 1), botOpen = !map.solid(tx, ty + 1);
       const leftOpen = !map.solid(tx - 1, ty), rightOpen = !map.solid(tx + 1, ty);
       const soilTop = dm === M_EARTH || dm === M_ORG || dm === M_SAND;
+      /* DEEP5-R4·C8 神庙石材窄口径（程雪娥，主管立项单 R4-1b 解冻）：范围 =
+       * stoneViewTemple 既有神庙域（列 79–125、行 ≤22 及登记扩展）内的石瓦。
+       * 对照 58 号（神庙石材特写：石面平涂灰调、苔只挂檐下、墙面近乎无苔）：
+       * 本函数在 seg3 的绿大头（R3 iso2 归因 +5.06）中，只降「面上/檐下苔」——
+       * ①异材质顶面苔簇的短垂丝（苔线/苔簇为唇带边账载体、不动，见该支注）、
+       * ②崖面本体苔丝、③底沿绿丝；崖侧垂藤（②自唇垂藤，M1–M5 账本）逐值
+       * 不动、土系草唇不动、域外石瓦逐值不动。 */
+      const templeStoneR4 = dm === M_STONE && stoneViewTemple(tx, ty, map.theme);
       if (topOpen && dm !== M_STEEL && dm !== M_BED) {
         if (soilTop) { // ① 土系草唇连续化：逐瓦 5 刃，位置哈希错开、不断档
           for (let b = 0; b < 5; b += 1) {
@@ -5144,7 +5361,7 @@ function drawEdgeDensifyW4(g, map, camX, camY, zoom) {
             g.fillRect(x + sx, y - ln + 2, 1, ln);
             if (b % 3 === 0) { g.fillStyle = G3; g.fillRect(x + sx, y - ln + 1, 1, 1); }
           }
-        } else { // ① 异材质顶面苔簇：连续苔线打底 + 2–3 簇贴顶 + 偶发短垂丝
+        } else { // ① 异材质顶面苔簇：连续苔线打底 + 2–3 簇贴顶 + 偶发短垂丝；C8 神庙石仅降垂丝门 0.4→0.2——苔线/苔簇是 seg3 唇带边覆盖率的主载体（首版 α 0.45→0.22＋簇 2–3→1–2 实测 seg3 边覆盖率 62.08→38.12 崩线，与 R3 v1 同陷阱，已回滚逐值不动）
           g.fillStyle = 'rgba(34,112,30,0.45)'; g.fillRect(x + 1, y - 1, TILE - 2, 2);
           const nT = 2 + Math.floor(dhash(tx * 1033 + ty * 1039) * 2);
           for (let t = 0; t < nT; t += 1) {
@@ -5152,32 +5369,53 @@ function drawEdgeDensifyW4(g, map, camX, camY, zoom) {
             const wd = 3 + Math.floor(dhash(tx * 1061 + ty * 1063 + t * 41) * 2);
             g.fillStyle = t % 2 ? G2 : G1; g.fillRect(x + sx, y - 1, wd, 3);
             g.fillStyle = G3; g.fillRect(x + sx + 1, y - 1, wd - 2, 1);
-            if (dhash(tx * 1069 + ty * 1087 + t * 43) < 0.4) { g.fillStyle = G2; g.fillRect(x + sx + 1, y + 2, 1, 4); }
+            if (dhash(tx * 1069 + ty * 1087 + t * 43) < (templeStoneR4 ? 0.2 : 0.4)) { g.fillStyle = G2; g.fillRect(x + sx + 1, y + 2, 1, 4); }
           }
         }
         // ② 崖侧垂藤：顶边瓦临空侧垂藤入崖面上段
+        /* DEEP5-R2·差异块四·长度连续化（vine-form-spec 2.4）：主层与长尾合并为
+         * 连续取样——主层 ln = 14 + floor(34·h^1.35)（值域 14–47，指数使分布偏短），
+         * 长尾 ln = 38 + floor(40·h)（值域 38–77），两层在 38–47 交叠，全系统
+         * 14–77 无空白带（治旧三档 22–40／44–76 与 40–44 空白）。同瓦同侧束组
+         * 排序赋值：最长束居中、组内长短差 <6px 时回拨短束保梯度（成串先在一束
+         * 之内，ss00/ss03 读法）。门控与束数逐字不动（主层束数哈希、长尾 0.65 门
+         * 均沿现行基线值——0.65 为植被批 §3.2 已合入值，本批顺应新基线、
+         * 不动密度账，见 R2 报告重出一节）。
+         * 形态（叶簇/分叉/弯曲）由 drawVineForm 统一绘制；旧长藤 45% 处 2×2 苔节
+         * 由第一个叶簇替代、不叠加（规格 2.1）。 */
         for (const sgn of [-1, 1]) {
           if (sgn < 0 ? !leftOpen : !rightOpen) continue;
           const vx = sgn < 0 ? x + 1 : x + TILE - 2;
           const nV = 2 + Math.floor(dhash(tx * 1091 + ty * 1093 + sgn * 47) * 2);
+          const rawLens = [];
+          for (let s = 0; s < nV; s += 1) rawLens.push(14 + Math.floor(34 * Math.pow(dhash(tx * 1109 + ty * 1117 + s * 61 + sgn * 67), 1.35))); // 主层 14–47px 连续取样
+          { // 束组梯度：长短差 <6px 时回拨最短束（上限冲突时反提最长束）
+            let iMx = 0, iMn = 0;
+            rawLens.forEach((v, i) => { if (v > rawLens[iMx]) iMx = i; if (v < rawLens[iMn]) iMn = i; });
+            if (nV >= 2 && rawLens[iMx] - rawLens[iMn] < 6) {
+              rawLens[iMn] = Math.max(14, rawLens[iMx] - 6);
+              if (rawLens[iMx] - rawLens[iMn] < 6) rawLens[iMx] = rawLens[iMn] + 6;
+            }
+          }
+          const desc = [...rawLens].sort((a, b) => b - a);
+          const arranged = new Array(nV);
+          arranged[Math.floor(nV / 2)] = desc[0]; // 最长束居中
+          { let di = 1; for (let i = 0; i < nV; i += 1) { if (arranged[i] === undefined) { arranged[i] = desc[di]; di += 1; } } }
           for (let s = 0; s < nV; s += 1) {
             const off = Math.floor(dhash(tx * 1097 + ty * 1103 + s * 53 + sgn * 59) * 3);
-            const ln = 22 + Math.floor(dhash(tx * 1109 + ty * 1117 + s * 61 + sgn * 67) * 19); // 22–40px
-            g.fillStyle = s % 2 ? G1 : G2;
-            g.fillRect(vx + (sgn < 0 ? off : -off), y + 2, 1, ln);
-            g.fillStyle = G3; g.fillRect(vx + (sgn < 0 ? off : -off), y + 2 + ln, 1, 1);
+            drawVineForm(vx + (sgn < 0 ? off : -off), y + 2, arranged[s], tx * 1409 + ty * 1423 + s * 143 + sgn * 149, s % 2 ? G1 : G2, 1); // 短藤总横移 ≤1px
           }
           /* W4二轮·长藤层（杨玉环）：短藤只够唇下 1–2 行，第 3 行起旧版只剩
            * 本体苔丝 0.50 门控、覆盖封顶五成。按 0.55 门控补 1 束长藤
            * 44–76px 垂入崖面第 3–4 行，仍是自唇垂落形态、不撒面装饰；
-           * 列位与短藤同侧错开 1px，避免叠成粗线。 */
-          if (dhash(tx * 1313 + ty * 1319 + sgn * 139) < 0.55) {
+           * 列位与短藤同侧错开 1px，避免叠成粗线。
+           * DEEP5-R2·重出：长度改长尾连续取样 38–77px（见上方块注）；门控
+           * 0.65 为植被批 §3.2 现行基线值，本批叠加形态、不动该值。 */
+          if (dhash(tx * 1313 + ty * 1319 + sgn * 139) < 0.65) { // DEEP5-R2·§3.2 对冲加强（veg-rebalance-spec）：F1 减面后崖侧垂挂感全靠自唇垂藤承担，长藤门控 0.55→0.65（+10pt，约合 F1 减量的 6%）；长 44–76px、45% 苔节、与短藤错开 1px 逐值不动
             const offL = 1 + Math.floor(dhash(tx * 1327 + ty * 1331 + sgn * 149) * 2);
-            const lnL = 44 + Math.floor(dhash(tx * 1337 + ty * 1339 + sgn * 151) * 33); // 44–76px
+            const lnL = 38 + Math.floor(dhash(tx * 1337 + ty * 1339 + sgn * 151) * 40); // 长尾 38–77px
             const lx = vx + (sgn < 0 ? offL : -offL);
-            g.fillStyle = G2; g.fillRect(lx, y + 2, 1, lnL);
-            g.fillStyle = G1; g.fillRect(lx, y + 2 + Math.floor(lnL * 0.45), 2, 2); // 藤身苔节
-            g.fillStyle = G3; g.fillRect(lx, y + 2 + lnL, 1, 1);
+            drawVineForm(lx, y + 2, lnL, tx * 1447 + ty * 1459 + sgn * 167, G2, 2); // 长藤总横移 ≤2px
           }
         }
       }
@@ -5192,8 +5430,16 @@ function drawEdgeDensifyW4(g, map, camX, camY, zoom) {
        * 前景结构遮挡（地形单渲绿像素 15–32、全帧 0–1），属构图性残差、
        * 登记不硬补。本轮只收①：门控 0.85 → 0.95；>0.95 的两瓦（0.977 /
        * 0.996）若提到 1.0 将抹平全崖面哈希疏密变化，代价大于收益，留登记。 */
+      /* DEEP5-R2·减面回归（程雪娥，按 veg-rebalance-spec §2.1 F1）：0.85/0.95
+       * 两档是崖侧覆盖率指标顶出来的值——深段崖面瓦与顶边瓦共用同一覆盖
+       * 指标，顶覆盖必然要求面也撒满，与原版「面≈零、边缘≈全部」（量测 D
+       * 组 §3：ss22 崖面草簇 4/屏 vs 垂草 ~15 束）冲突。本轮门控 0.95 →
+       * 0.30 回 W4 函数头注登记的设计原值；崖侧覆盖改按拆分口径验收（顶边
+       * 瓦自唇藤贡献与面本地苔丝贡献分开记账，见 veg-rebalance-spec §4.1）。
+       * 哈希种子、命中条件结构、命中瓦内形态（主丝 2px/6–10px、苔垫 3×2、
+       * 亮尖、第二束独立 0.5 门）逐值不动——留下的 30% 是现行 95% 的子集。 */
       if (!topOpen && map.solid(tx, ty + 1) && (leftOpen || rightOpen) && dm !== M_STEEL && dm !== M_BED &&
-          dhash(tx * 1123 + ty * 1129 + 71) < 0.95) {
+          dhash(tx * 1123 + ty * 1129 + 71) < (templeStoneR4 ? 0.04 : 0.30)) { // C8 神庙石墙面苔丝门 0.30→0.04（58 号：墙面近乎无苔，仅留极稀痕迹）
         const sx = leftOpen && !rightOpen ? 1 : rightOpen && !leftOpen ? TILE - 3 : 2 + Math.floor(dhash(tx * 1151 + ty * 1153) * 12);
         const ln = 6 + Math.floor(dhash(tx * 1163 + ty * 1171) * 5); // 6–10px
         g.fillStyle = G2; g.fillRect(x + sx, y + 1, 2, ln);
@@ -5221,7 +5467,7 @@ function drawEdgeDensifyW4(g, map, camX, camY, zoom) {
             g.fillStyle = cols[0]; g.fillRect(x + sx, y + TILE, 2, ln);
             g.fillStyle = cols[2]; g.fillRect(x + sx, y + TILE + ln - 1, 2, 1);
           }
-          if (dhash(tx * 1223 + ty * 1229 + 83) < 0.5) {
+          if (dhash(tx * 1223 + ty * 1229 + 83) < (templeStoneR4 ? 0.20 : 0.5)) { // C8 神庙石底沿绿丝门 0.5→0.20
             const sx = 3 + Math.floor(dhash(tx * 1231 + ty * 1237) * 11);
             const ln = 6 + Math.floor(dhash(tx * 1249 + ty * 1259) * 5);
             g.fillStyle = G2; g.fillRect(x + sx, y + TILE, 1, ln);
@@ -5520,7 +5766,18 @@ function faceStreakAt(map, tx, ty) { // 崖面风化：无嵌入件的脸面瓦�
   if (!origFaceOK87(map, tx, ty)) return null; // 第八十七轮：新暴露脸面不补苔斑/水渍
   if (cliffDecorAt(map, tx, ty)) return null;
   const h = dhash(tx * 463 + ty * 863 + (map.decorSeed || 0) * 7 + 103);
-  if (h < 0.38) return 'streak';
+  if (h < 0.38) {
+    /* DEEP5-R2·苔斑收量（程雪娥，按 veg-rebalance-spec §2.2 F2）：苔斑支
+     * （丛林土/有机/沙/岩面，绿）落在崖面本体、计入「面」——单独再过一道
+     * 独立哈希 <0.40，未过者回落水渍支（暗痕、非绿，不回落空白：脸面风化
+     * 层是平涂大面的破单调件，与原版「稀疏亮斑/石点」同族）。等效苔斑率
+     * 0.38×0.40≈0.15。水渍/裂纹支门控与形态逐值不动。 */
+    const mm2 = map.get(tx, ty);
+    if ((map.theme === 'jungle' || map.theme === 'base') &&
+        (mm2 === M_EARTH || mm2 === M_ORG || mm2 === M_SAND || mm2 === M_ROCK) &&
+        dhash(tx * 479 + ty * 883 + (map.decorSeed || 0) * 7 + 211) >= 0.40) return 'water';
+    return 'streak';
+  }
   // 第十九轮：近边裂纹+小石只出现在暴露面（填充已压平，细节迁到边缘信息层）
   const mm = map.get(tx, ty);
   if (h < 0.74 && (map.theme === 'jungle' || map.theme === 'base') &&
@@ -5548,9 +5805,9 @@ function drawFaceCrack(g, x, y, tx, ty, map) { // 第十九轮：暴露面裂纹
     g.fillStyle = 'rgba(0,0,0,0.4)'; g.fillRect(x + px2, y + py2 + 2, 3, 1);
   }
 }
-function drawFaceStreak(g, x, y, tx, ty, mat, theme) {
+function drawFaceStreak(g, x, y, tx, ty, mat, theme, kind) {
   const hx = x + 2 + Math.floor(dhash(tx * 467 + ty * 877 + 107) * 10);
-  if ((theme === 'jungle' || theme === 'base') && (mat === M_EARTH || mat === M_ORG || mat === M_SAND || mat === M_ROCK)) { // 苔斑：绿褐晕染+一滴垂丝
+  if (kind !== 'water' && (theme === 'jungle' || theme === 'base') && (mat === M_EARTH || mat === M_ORG || mat === M_SAND || mat === M_ROCK)) { // 苔斑：绿褐晕染+一滴垂丝（DEEP5-R2：faceStreakAt 苔斑乘门未过者 kind='water'，强制走水渍支）
     g.fillStyle = 'rgba(38,80,30,0.32)';
     g.fillRect(hx, y + 3, 5, 4); g.fillRect(hx + 1, y + 2, 3, 6);
     g.fillStyle = 'rgba(34,112,30,0.35)'; g.fillRect(hx + 2, y + 8, 1, 3);
@@ -5756,6 +6013,47 @@ function drawCliffItem(g, kind, x, y, faceDir, theme) {
     g.beginPath(); g.moveTo(x + 8, y + 8); g.lineTo(x + 3, y + 13); g.moveTo(x + 9, y + 11); g.lineTo(x + 14, y + 16); g.stroke();
   }
 }
+/* DEEP5-R3·藤蔓推广批（杨玉环，vine-form-spec 第六节第四批）：叶簇（差异块一）＋
+ * 弯曲（差异块三）推广到 V6 底沿伴苔／V7 檐下苔丝／V8 洞顶垂苔。技法与 R2 崖侧
+ * drawVineForm 同源（rootCurtain 先例），此处为跨宿主共用的顶层版：分段台阶弯
+ * （段长 6–10px 哈希取、相邻段偏移差 ≤1、短丝总横移 ≤1px）＋叶簇（主团 2×2＋
+ * 侧叶 1px＋上沿亮点，颜色由宿主既有色板传入、本批不新增任何色值）。全部由
+ * dhash 世界锚定、无时间项、无随机。新哈希偏移登记：段长 197、弯向 283/311、
+ * 簇门 401、簇位 409、侧叶型 419（与三宿主既有种子段错开）。
+ * 分叉（差异块二）不推广：规格 2.2 门槛「藤长 ≥22px 才分叉」，三处长度上限
+ * V6 21px／V7 18px／V8 11px 均够不到，只登记不施工；长度连续化（差异块四）
+ * 按规格 2.4 第 4 条明文不动三处长度值域（部位差不是跳变）。 */
+function mossSegs(ln, seed, maxOff) {
+  const segs = []; let yy = 0, off = 0, k = 0;
+  while (yy < ln) {
+    const sl = Math.min(ln - yy, 6 + Math.floor(dhash(seed + k * 283 + 197) * 5));
+    const dh = dhash(seed + k * 311 + 283);
+    off += dh < 0.34 ? -1 : dh > 0.67 ? 1 : 0;
+    off = Math.max(-maxOff, Math.min(maxOff, off));
+    segs.push({ y0: yy, len: sl, off });
+    yy += sl; k += 1;
+  }
+  return segs;
+}
+function mossOffAt(segs, row) { for (const sg of segs) if (row < sg.y0 + sg.len) return sg.off; return segs.length ? segs[segs.length - 1].off : 0; }
+function drawMossCluster(g, cx, cy, seed, cMain, cSide, cHi) { // 叶簇：主团 2×2＋侧叶 1px（左/右/双侧 0.35/0.35/0.30）＋上沿亮点；簇下回 1px 藤身、不整藤加宽
+  g.fillStyle = cMain; g.fillRect(cx - 1, cy, 2, 2);
+  const mode = dhash(seed + 419);
+  g.fillStyle = cSide;
+  if (mode < 0.35 || mode >= 0.70) g.fillRect(cx - 2, cy + 1, 1, 1); // 左侧叶
+  if (mode >= 0.35) g.fillRect(cx + 1, cy, 1, 1);                    // 右侧叶
+  g.fillStyle = cHi; g.fillRect(cx - 1, cy, 1, 1);                  // 叶面受光亮点
+}
+function drawMossForm(g, bx, by, ln, wd, seed, cBody, cMain, cSide, cHi, tip) { // 弯曲藤身＋按长分档叶簇（规格 2.1 表）＋亮尖（tip 由宿主原口径决定）
+  const segs = mossSegs(ln, seed, 1); // 短丝总横移 ≤1px（规格 2.3 短藤档）
+  g.fillStyle = cBody;
+  for (const sg of segs) g.fillRect(bx + sg.off, by + sg.y0, wd, sg.len);
+  let crow = -1;
+  if (ln < 14) { if (dhash(seed + 401) < 0.5) crow = Math.max(1, ln - 2); } // <14 档：0–1 簇（0.5 门）、末端前 2px 处与亮尖合并读作叶尖团
+  else crow = Math.floor(ln * (0.55 + dhash(seed + 409) * 0.20));          // 14–30 档：1 簇 @0.55–0.75
+  if (crow >= 0) drawMossCluster(g, bx + mossOffAt(segs, crow), by + crow, seed, cMain, cSide, cHi);
+  if (tip) { g.fillStyle = cHi; g.fillRect(bx + mossOffAt(segs, ln - 1), by + ln, 1, 1); }
+}
 function drawUnderItem(g, kind, x, y, tx, ty, mat, theme) {
   const cols = (MAT[mat] && MAT[mat].colors) || ['#333333', '#444444', '#222222', '#111111'];
   const hx = x + 3 + Math.floor(dhash(tx * 409 + ty * 811 + 83) * 11);
@@ -5769,8 +6067,7 @@ function drawUnderItem(g, kind, x, y, tx, ty, mat, theme) {
     for (let s = 0; s < 3; s += 1) {
       const sx = x + 2 + Math.floor(dhash(tx * 423 + s * 7 + ty * 827) * 13);
       const len = 5 + Math.floor(dhash(tx * 427 + s * 11 + ty * 829) * 7);
-      g.fillStyle = s ? '#2F8A28' : '#22701E'; g.fillRect(sx, by, 1, len);
-      g.fillStyle = '#38A832'; g.fillRect(sx, by + len, 1, 1);
+      drawMossForm(g, sx, by, len, 1, tx * 433 + ty * 839 + s * 43, s ? '#2F8A28' : '#22701E', '#2F8A28', '#22701E', '#38A832', true); // DEEP5-R3·V8 推广：弯曲＋<14 档末端叶簇（0.5 门）；束数/长度/色板逐值不动
     }
   } else if (kind === 'rope') { // 垂绳+绳结
     const len = 6 + Math.floor(dhash(tx * 429 + ty * 831 + 93) * 5);
@@ -5838,8 +6135,7 @@ function drawSoilUnderside(g, map, x, y, tx, ty, mat) {
     if (dhash(seed + 239 + i * 7) < 0.45) {
       const mx = Math.max(0, txp - 1);
       const ml = len + 3 + Math.floor(dhash(seed + 241 + i * 7) * 5);
-      g.fillStyle = '#22701E'; g.fillRect(x + mx, by, 1, ml);
-      g.fillStyle = '#38A832'; g.fillRect(x + mx, by + ml, 1, 1);
+      drawMossForm(g, x + mx, by, ml, 1, seed + 2603 + i * 7, '#22701E', '#2F8A28', '#22701E', '#38A832', true); // DEEP5-R3·V6 推广：弯曲＋叶簇（<14 末端档／14–30 中段档）；伴生门 0.45 与长度公式逐值不动
     }
   }
   // 端部收尖：本瓦是底沿尽头（同排邻瓦不存在，或邻瓦下方已实心=台阶落点）时，
@@ -5880,7 +6176,7 @@ function drawTerrainRelief(g, map, camX, camY, zoom) {
       } else {
         const fk = faceStreakAt(map, tx, ty);
         if (fk === 'crack') drawFaceCrack(g, x, y, tx, ty, map);
-        else if (fk) drawFaceStreak(g, x, y, tx, ty, m, map.theme);
+        else if (fk) drawFaceStreak(g, x, y, tx, ty, m, map.theme, fk);
       }
       // 第二十二轮·小石群：小颗（3–6px）、浅灰、半埋、稀疏，收向近表层与崖边（原版石子口径）
       if (!ck && pebbleAt(map, tx, ty)) drawPebbles(g, x, y, tx, ty, map);
@@ -6210,23 +6506,28 @@ function drawStructureFusion(g, map, camX, camY, zoom) {
       // 水渍减量。木（M_WOOD/M_SCAF）保持 r25 口径不动（ss24 木台下沿成帘有实测
       // 依据）；土系下缘在 drawSoilUnderside，不在此段。
       const stoneEave = m === M_STONE;
-      if (!map.solid(tx, ty + 1) && botM !== M_LADDER && dhash(sBase + 47) < (stoneEave ? 0.45 : 0.78)) {
+      /* DEEP5-R4·C8 檐下苔帘窄口径（程雪娥，立项单 R4-1b 明文纳入）：神庙域
+       * （stoneViewTemple）石檐降量——门控 0.45→0.30、簇内丝 4–6→3–4、连续
+       * 帘概率 0.20→0.12。对照 55 号（檐下垂苔成排、成簇分布——保留成排读
+       * 法、只降密度）与 58 号（苔只在檐下、量不蔓延到墙面）；域外石檐与
+       * 木檐逐值不动，V7 簇内丝形态（drawMossForm 弯曲/叶簇）不动。 */
+      const templeEaveR4 = stoneEave && stoneViewTemple(tx, ty, map.theme);
+      if (!map.solid(tx, ty + 1) && botM !== M_LADDER && dhash(sBase + 47) < (templeEaveR4 ? 0.30 : (stoneEave ? 0.45 : 0.78))) {
         // 第二十八轮：苔帘水渍——帘下纵向湿痕（长度随苔丝 5–16px）+ 瓦面自上
         // 而下的淌痕，两段同口径；先画渍、后画苔，渍垫在苔后。
         if (stoneEave) {
           drawWaterStains28(g, x, y + TILE, sBase + 400, 2, 6, 0.10);
           drawWaterStains28(g, x, y + 2, sBase + 460, 1, 4, 0.08);
           const clx = Math.floor(dhash(sBase + 57) * 7); // 簇心（瓦内子跨起点）
-          const n = 4 + Math.floor(dhash(sBase + 53) * 3); // 簇内 4–6 丝（簇本身要密）
+          const n = templeEaveR4 ? 3 + Math.floor(dhash(sBase + 53) * 2) : 4 + Math.floor(dhash(sBase + 53) * 3); // 簇内 4–6 丝（簇本身要密）；C8 神庙石檐 3–4 丝
           for (let i = 0; i < n; i += 1) {
             const sx = Math.max(0, Math.min(TILE - 1, clx + Math.floor(dhash(sBase + 59 + i * 7) * 11) - 2));
             let sl = 5 + Math.floor(dhash(sBase + 61 + i * 7) * 11); // 5–15px
             if (dhash(sBase + 63 + i * 7) < 0.20) sl += 3; // 少数长滴（p95 靠它）
             const wd = dhash(sBase + 65 + i * 7) < 0.35 ? 2 : 1;
-            g.fillStyle = '#2C6E22'; g.fillRect(x + sx, y + TILE, wd, sl);
-            if (i % 2) { g.fillStyle = '#3E9430'; g.fillRect(x + sx, y + TILE + sl, 1, 1); }
+            drawMossForm(g, x + sx, y + TILE, sl, wd, sBase + 2701 + i * 7, '#2C6E22', '#35902A', '#2C6E22', '#3E9430', i % 2 === 1); // DEEP5-R3·V7 石檐推广：弯曲＋叶簇（<14 末端档／14–30 中段档）；门控/丝数/长度/亮尖奇偶口径逐值不动，连续帘段不簇化（成排密丝、簇化必成团块，见 R3 报告）
           }
-          if (dhash(sBase + 151) < 0.20) { // 连续帘段（石：更窄更短）
+          if (dhash(sBase + 151) < (templeEaveR4 ? 0.12 : 0.20)) { // 连续帘段（石：更窄更短）；C8 神庙石檐 0.20→0.12
             const cw = 6 + Math.floor(dhash(sBase + 157) * 5);
             const cx0 = Math.floor(dhash(sBase + 163) * (TILE - cw));
             for (let cx2 = 0; cx2 < cw; cx2 += 2) {
@@ -6248,8 +6549,7 @@ function drawStructureFusion(g, map, camX, camY, zoom) {
           for (let i = 0; i < n; i += 1) {
             const sx = 1 + Math.floor(dhash(sBase + 59 + i * 7) * 15);
             const sl = 5 + Math.floor(dhash(sBase + 61 + i * 7) * 12);
-            g.fillStyle = '#2C6E22'; g.fillRect(x + sx, y + TILE, 1, sl);
-            if (i % 2) { g.fillStyle = '#3E9430'; g.fillRect(x + sx, y + TILE + sl, 1, 1); }
+            drawMossForm(g, x + sx, y + TILE, sl, 1, sBase + 2801 + i * 7, '#2C6E22', '#35902A', '#2C6E22', '#3E9430', i % 2 === 1); // DEEP5-R3·V7 木檐推广：弯曲＋叶簇（同石檐口径）；门控/丝数/长度/亮尖奇偶口径逐值不动
           }
           if (dhash(sBase + 151) < 0.30) { // 连续帘段：逐 2px 一丝、长 6–15 错落
             const cw = 8 + Math.floor(dhash(sBase + 157) * 7);
@@ -6308,7 +6608,7 @@ function drawStructureFusion(g, map, camX, camY, zoom) {
         let low = false;
         for (let d = 1; d <= 3; d += 1) { const bm = map.get(tx, ty + d); if (bm === M_EARTH) { low = true; break; } if (!structFam(bm)) break; }
         if (!low) continue;
-        if (dhash(sBase + (sd < 0 ? 89 : 97)) < 0.45) continue;
+        if (dhash(sBase + (sd < 0 ? 89 : 97)) < ((m === M_STONE && stoneViewTemple(tx, ty, map.theme)) ? 0.75 : 0.45)) continue; // DEEP5-R4·C8：神庙石墙面爬苔通过门 0.55→0.25（跳过阈 0.45→0.75，58 号墙面近乎无苔）
         const mx = sd < 0 ? x : x + TILE - 4;
         const my = y + 5 + Math.floor(dhash(sBase + 101) * 6);
         g.fillStyle = 'rgba(44,110,34,0.55)';
@@ -6668,7 +6968,7 @@ function bgStrip(theme, layer) {
   return c;
 }
 const SKY = {
-  jungle: ['#429FFF', '#66B5FF', '#7FC5FB'], // 第二十二轮：按 ss00 天空采样 (75,163,253) 降 R/G 收饱和（改前帧中位 (95,174,255) 偏青白）
+  jungle: ['#68C9F8', '#78D3F9', '#8CDDF9'], // DEEP5-R1B·程雪娥：整体明度结构提亮——原版开阔段(ss22/ss26)天空类采样中位约(115,210,240)、类明度182，现行渐变顶止点明度仅142、帧内天空类151.3；三止点按采样提亮(顶177/中188/底200，B-R仍≥110守sky分类)，wave2主色样本的蓝青色相族不变、不整帧提亮 // 第二十二轮：按 ss00 天空采样 (75,163,253) 降 R/G 收饱和（改前帧中位 (95,174,255) 偏青白）
   base: ['#A8C5C9', '#BFD4D6', '#D6E4E2'],
   city: ['#E8DCC8', '#EDE2CE', '#F2E9D8'],
   dungeon: ['#0A0A0C', '#0A0A0C', '#0D0D10'],
@@ -6742,7 +7042,13 @@ function drawJungleCanopyMass(g, camX, camY, part) {
      * 同 pass 叠加专项阶段五·冠层光斑呼吸：26s 长周期正弦调制蓝罩与一层
      * 极淡暖光（总摆幅 ≈±0.03 alpha），克制慢变、不许闪烁感。 */
     if (wash) {
-      const breath = 0.5 + 0.5 * Math.sin(((typeof G !== 'undefined' ? G.time : 0) || 0) * (Math.PI * 2 / 26) + seedB * 1.3);
+      /* 【wave5·杨玉环·追加静止化（主管裁决，并入冠层清理补丁）】原第五十四轮
+       * 「冠层光斑呼吸」以 26 秒正弦调制蓝罩/暖光透明度——原版无据（丁级），
+       * 不在 W5-129 静止化覆盖内，波次五春香精确口径量到（约 59,000 像素、
+       * 单通道最大差 7、亚阈值）。现取恒定值 0.5（正弦周期均值）：蓝罩透明
+       * 度 = wash[3]×(0.78+0.44×0.5) = wash[3]×1.00 恰为标称值，暖光 =
+       * 0.012+0.030×0.5 = 0.027 为摆幅中点，长期平均观感不变、无整体偏移。 */
+      const breath = 0.5;
       g.save();
       g.beginPath();
       g.moveTo(-10, topY(-10));
@@ -6807,8 +7113,35 @@ function drawJungleCanopyMass(g, camX, camY, part) {
       g.fillStyle = top; g.fillRect(Math.round(sx), Math.round(topY(sx)), 1, len);
     }
   };
-  if (part !== 'near') ridge(0.30, 114, 13, '#5587B2', '#6FA3CC', '#5587B2', '#9CC0DE', '#38648A', 3, 'canopyfar', [96, 148, 208, 0.08]);   // 远岭：雾蓝（ss26 实测中位 (68,135,189)；第五十四轮岭体色与纹理色板同换蓝阶梯，蓝罩 0.27→0.08 弱兜底+呼吸调制）；第九十六轮：岭体/冠团色整体降一档（约 ×0.92、微降饱和），让对比给前景；第一百二十一轮·K14：baseY 104→114 下沉让天 + 岭体提亮一档（体色明度 ≈107→124），向 ss22 顶/中带明度（154/118）靠拢
-  if (part !== 'far') ridge(0.52, 164, 15, '#3A627A', '#4F83A4', '#457391', '#9ACAE9', '#24404F', 7, 'canopynear', [52, 102, 168, 0.06]);   // 【波次四·春香构图轮】近岭 baseY 156→164 下沉 +8——补足预研稿 P3 批准包络（160–164）的剩余量：波次二只取 +6，本轮变体实测 +8 使开局第一带 109.0→113.0、整帧 89.3→90.3，台地 100.0→100.8 仍在原版带内；远岭/条带位置经变体实测无收益或污染已对齐带，逐一否决（见 wave4-chunxiang-report）   // 【波次二·春香 P1+P3】近岭体色 #2E4F63→#3A627A（明度 71.4→88.8，+17.4，预研稿 P1 定值）；顶/中/亮边按同比例 ×1.24 推导（#406A84→#4F83A4、#385D75→#457391、#7CA3BC→#9ACAE9），深色按预研稿近似值 #1B3040→#24404F；baseY 150→156 下沉 +6（任务书定值，比预研稿 160–164 保守，岭脚衔接风险更低）   // 近岭：深蓝绿（ss32 近林 (48,68,86)/ss26 近岭 (40,69,100)；蓝罩 0.20→0.06，同上）；第九十六轮：近岭再深一档（×0.82）——它是紧贴战场的一层，远岭雾蓝/近岭深沉/战场中值的三层明度台阶靠它拉开；第一百二十一轮·K14：baseY 138→150 下沉 + 体色明度 ≈48→73——§121 分层量测中带主拖累即此层（帧中带 65 vs 原版 118），仍守「近岭深于远岭」的三层台阶（73<124）
+  if (part !== 'near') ridge(0.30, 148, 13, '#5587B2' /* DEEP5-R2 baseY 138→148（远岭再下沉 10：seg6 far_mist 累计回落补足 ≥3pt 的几何减面，色值/wash/纹理 alpha 不动） */ /* DEEP5-R1B baseY 114→138 */, '#6FA3CC', '#5587B2', '#9CC0DE', '#38648A', 3, 'canopyfar', [96, 148, 208, 0.08]);   // 远岭：雾蓝（ss26 实测中位 (68,135,189)；第五十四轮岭体色与纹理色板同换蓝阶梯，蓝罩 0.27→0.08 弱兜底+呼吸调制）；第九十六轮：岭体/冠团色整体降一档（约 ×0.92、微降饱和），让对比给前景；第一百二十一轮·K14：baseY 104→114 下沉让天 + 岭体提亮一档（体色明度 ≈107→124），向 ss22 顶/中带明度（154/118）靠拢
+  if (part !== 'far') ridge(0.52, 202, 15, '#3A627A' /* DEEP5-R2 baseY 184→202（近岭再下沉 18：seg6 远景雾层收敛主杠杆＋seg7 天空份额补提至整帧 ≥98；与远岭 +10 合计使 seg6 far 14.67→13.32、seg7 整帧 97.4→98.0，实测见 r2-chengxue-veg.md） */ /* DEEP5-R1B baseY 164→184 */, '#4F83A4', '#457391', '#9ACAE9', '#24404F', 7, 'canopynear', [52, 102, 168, 0.06]);   // 【波次四·春香构图轮】近岭 baseY 156→164 下沉 +8——补足预研稿 P3 批准包络（160–164）的剩余量：波次二只取 +6，本轮变体实测 +8 使开局第一带 109.0→113.0、整帧 89.3→90.3，台地 100.0→100.8 仍在原版带内；远岭/条带位置经变体实测无收益或污染已对齐带，逐一否决（见 wave4-chunxiang-report）   // 【波次二·春香 P1+P3】近岭体色 #2E4F63→#3A627A（明度 71.4→88.8，+17.4，预研稿 P1 定值）；顶/中/亮边按同比例 ×1.24 推导（#406A84→#4F83A4、#385D75→#457391、#7CA3BC→#9ACAE9），深色按预研稿近似值 #1B3040→#24404F；baseY 150→156 下沉 +6（任务书定值，比预研稿 160–164 保守，岭脚衔接风险更低）   // 近岭：深蓝绿（ss32 近林 (48,68,86)/ss26 近岭 (40,69,100)；蓝罩 0.20→0.06，同上）；第九十六轮：近岭再深一档（×0.82）——它是紧贴战场的一层，远岭雾蓝/近岭深沉/战场中值的三层明度台阶靠它拉开；第一百二十一轮·K14：baseY 138→150 下沉 + 体色明度 ≈48→73——§121 分层量测中带主拖累即此层（帧中带 65 vs 原版 118），仍守「近岭深于远岭」的三层台阶（73<124）
+}
+/* DEEP5-R3·唇带路径（程雪娥，美术批3）：逐逻辑列取首个实心瓦为表面线，
+ * 唇带 = [surfY−4, surfY+1]（veg-split 拆分口径 LIP_UP=4/LIP_DOWN=1），
+ * 返回 Path2D 或 null（环境缺失/无表面列时）。纯读 map、无时间项。 */
+function lipBandPathR3(map, camX, camY, zoom) {
+  try {
+    if (typeof Path2D === 'undefined') return null;
+    const p = new Path2D();
+    let n = 0;
+    for (let lx = 0; lx < W; lx += 1) {
+      const tx = Math.floor((camX + lx / zoom) / TILE);
+      if (tx < 0 || tx >= map.cols) continue;
+      let surfY = -1;
+      for (let ty = 0; ty < map.rows; ty += 1) {
+        const m = map.get(tx, ty);
+        if (m && MAT[m] && MAT[m].solid) { surfY = (ty * TILE - camY) * zoom; break; }
+      }
+      if (surfY < -6 || surfY > H) continue;
+      /* 带宽向下加宽（R3 v4 实测修正）：分类器表面线锚在首个 soil/structure
+       * 像素行、比瓦顶低 0–9 世界 px（草唇/顶面明暗先行），瓦顶口径的
+       * [−4,+1] 与之错位、豁免落空（v4 seg7 边仍 −14.4）。改 [−4,+12]
+       * 覆盖错位量＋分类带 [−4,+1]；多留的条带绿只在表面线下 12 行内、
+       * 整帧代价 ~1pt 量级（v5 实测为准）。 */
+      p.rect(lx, surfY - 4, 1, 17); n += 1;
+    }
+    return n ? p : null;
+  } catch (e) { return null; }
 }
 function drawBackground(g, theme, camX, camY, zoom, levelW) {
   const sky = SKY[theme];
@@ -6833,11 +7166,11 @@ function drawBackground(g, theme, camX, camY, zoom, levelW) {
   const layers = [0.2, 0.45, 0.7];
   // 第十七轮：丛林中/近景条带整体下沉，让出顶部天空（原版顶部约 40% 开阔天空，我方改前树冠压顶 <15%；
   // 条带顶部本有透明带，下沉不露硬边）。其余主题不动
-  const jungleSink = theme === 'jungle' ? [0, 18, 26] : [0, 0, 0]; // 第一百二十一轮·K14：中/近条带再下沉 6/8px 让出天空（原 [0,12,18]）；仅 jungle 分支，其余主题逐值不变
-  for (let li = 0; li < 3; li += 1) {
-    // 【波次四·层序修正】远岭（0.30）须在条带 L1（0.45）之前绘制：远先近后
-    if (li === 1 && theme === 'jungle') drawJungleCanopyMass(g, camX, camY, 'far');
-    const strip = bgStrip(theme, li);
+  const jungleSink = theme === 'jungle' ? [12, 24, 26] : [0, 0, 0]; // DEEP5-R2：L0 条带再下沉 4（12）配合双岭下沉收敛 seg6 far_mist，L1/L2 守 R1B 值（L2 加沉在 seg1/seg2 段反噬 far_mist、L1 加沉使 seg6 整帧反亮 +3.3，均经变体实测否决，见 r2 报告） // DEEP5-R1B·程雪娥：L0/L1条带再下沉 8/6px(L2守26：v1试+6使seg3雾层反涨已回退)——条带顶透明带使下沉不露硬边，顶带让给提亮天空、压远景雾层面积；与双岭下沉(远114→138/近164→184)同向收敛 far_mist +8~+10pt 过量；其余主题逐值不变 // 第一百二十一轮·K14：中/近条带再下沉 6/8px 让出天空（原 [0,12,18]）；仅 jungle 分支，其余主题逐值不变
+  /* DEEP5-R3·条带绘制抽层（程雪娥，美术批3）：原循环体抽为 drawStripLayerR3
+   * 供两遍调用——主遍画平涂版、唇带豁免遍在裁剪内以原条带同层序重绘；
+   * 函数体与原循环体逐字一致（sw/yOff/段轮换/平铺两路均未动）。 */
+  const drawStripLayerR3 = (li, strip) => {
     // 第三十二轮：平铺周期改为条带实际宽度——丛林三层已扩到 1920 宽（唯一内容
     // 翻倍、地标每 1920px 才重复一次）；其余主题仍为 960，行为与原写死值一致。
     const sw = strip.width || 960;
@@ -6888,21 +7221,39 @@ function drawBackground(g, theme, camX, camY, zoom, levelW) {
       // 3–4px 列重排，读感微风；缺图/尺寸不符回落单帧现状。
       // 第四十六轮：远层（li=0）接入同一路径——管线增派生 bg_0_sway
       // （远层尺度酌减：横移幅 2px / 纵错幅 1px），三层摆动补齐。
-      {
-        const swy = bgSwayStrip(theme, li);
-        if (swy && swy.width === sw && swy.height === strip.height) {
-          const ph = ((G.time || 0) % 6) / 6;
-          const sa = ph < 0.45 ? 0 : ph < 0.5 ? (ph - 0.45) / 0.05
-            : ph < 0.95 ? 1 : 1 - (ph - 0.95) / 0.05;
-          /* W5-129 用户裁决静止化（原版冠层摇曳无据 D，偏离清单 #7）：sway
-           * 相位条交叉淡化停用——背景回归静态单帧 + 视差位移（与原版「剪影
-           * 本身静止、仅视差位移」口径一致）。sa 计算保留但绘制恒跳过。 */
-          if (false && sa > 0) drawFrom(swy, sa);
-        }
-      }
+      /* W5-129 用户裁决静止化（原版冠层摇曳无据 D，偏离清单 #7）：sway
+       * 相位条交叉淡化停用——背景回归静态单帧 + 视差位移（与原版「剪影
+       * 本身静止、仅视差位移」口径一致）。
+       * 【wave5·杨玉环·死代码清理】原停用块中 ph/sa 相位计算与恒假绘制
+       * 调用已整块删除（bgSwayStrip 仅为纯缓存查询、无副作用）；绘制
+       * 路径与改前逐像素一致，证据见 wave5-yangyuhuan-report。 */
     } else {
       const off = -((camX * layers[li]) % sw);
       for (let x = off - sw; x < W + sw; x += sw) g.drawImage(strip, Math.round(x), Math.round(yOff + (li === 2 ? 6 : 0)));
+    }
+  };
+  /* DEEP5-R3·唇带豁免路径（程雪娥，美术批3）：逐列地形表面线 → 唇带
+   * [surf−4, surf+1] 矩形集（与 veg-split 拆分口径同带宽）。地图不可用
+   * （标题/桩环境）或 Path2D 缺失时返回 null、豁免自动关闭（回落全平涂）。 */
+  let lipPathR3 = null;
+  if (theme === 'jungle') {
+    try {
+      const mpR3 = (typeof Game !== 'undefined' && Game && Game.parsed && Game.parsed.theme === 'jungle') ? Game.parsed.map : null;
+      if (mpR3) lipPathR3 = lipBandPathR3(mpR3, camX, camY, zoom);
+    } catch (e) { lipPathR3 = null; }
+  }
+  for (let li = 0; li < 3; li += 1) {
+    // 【波次四·层序修正】远岭（0.30）须在条带 L1（0.45）之前绘制：远先近后
+    if (li === 1 && theme === 'jungle') drawJungleCanopyMass(g, camX, camY, 'far');
+    if (theme === 'jungle') {
+      drawStripLayerR3(li, stripFlatR3(bgStrip(theme, li))); // DEEP5-R3 主遍：平涂版
+      if (lipPathR3) { // DEEP5-R3 豁免遍：唇带内以原条带同层序重绘（岭层序不变：远岭已在本层前、近岭在本层后）
+        g.save();
+        try { g.clip(lipPathR3); drawStripLayerR3(li, bgStrip(theme, li)); } catch (e) { /* 裁剪不可用则豁免关闭 */ }
+        g.restore();
+      }
+    } else {
+      drawStripLayerR3(li, bgStrip(theme, li));
     }
     // 第二十五轮：丛林中景冠层成片——中景条带（li=1）之后、近景条带之前
     // 【波次四·层序修正】此处只画近岭（0.52）；远岭（0.30）已在本轮 L1 之前画
@@ -7118,7 +7469,7 @@ function dhash(n) {
  * 模拟验证（210/230 列）：26–29 株、最大空段 24–28 列、无等距窗口 */
 function palmAt(tx, dseed, lush) {
   const b = Math.floor(tx / 13);
-  if (dhash(b * 41 + dseed + 5) >= (lush ? 0.88 : 0.78)) return false; // 第十七轮：丛林块有簇率 78% → 88%
+  if (dhash(b * 41 + dseed + 5) >= (lush ? 0.70 : 0.78)) return false; // DEEP5-R2·棕榈减面（程雪娥，按 veg-rebalance-spec §2.3 F3）：丛林块有簇率 0.88→0.70（减「多少块有棕榈」，簇内续株三概率逐值不动）；原版每屏全彩棕榈 ss00 4 株/ss22 1 株（量测 D 组 §3 计数），ss32 的 8 株为全批上限帧不作配密度依据 // 第十七轮：丛林块有簇率 78% → 88%
   const a = b * 13 + 2 + Math.floor(dhash(b * 43 + dseed + 6) * 6);
   if (tx === a) return true;
   if (tx === a + 2) return dhash(b * 47 + dseed + 7) < (lush ? 0.68 : 0.5);
@@ -7240,7 +7591,7 @@ function drawForegroundDecor(g, map, camX, camY, zoom) {
               g.fillStyle = '#5E5E50'; g.fillRect(gx + 3 + so2, gy - 2, 4, 2); g.fillRect(gx + 9 - so2, gy - 1, 5, 1);
               g.fillStyle = '#8B8B7A'; g.fillRect(gx + 3 + so2, gy - 2, 2, 1);
             }
-          } else if (pick < 0.34) { // 草簇 2–4 叶（第三十一轮·草减量：0.55→0.34、3–5 叶→2–4 叶——ss30 地表 tufts 仅偶发）
+          } else if (pick < 0.22) { // 草簇 2–4 叶（DEEP5-R2·贴地草簇再降一档 0.34→0.22，让出的 0.12 归石块支（0.48→0.60），列门控 0.85 不动——veg-rebalance-spec §2.3 F3；原版地面本体草簇为偶发件）// 第三十一轮·草减量：0.55→0.34、3–5 叶→2–4 叶——ss30 地表 tufts 仅偶发
             const blades = 2 + Math.floor(dhash(vs + 993) * 3);
             for (let b = 0; b < blades; b += 1) {
               const bx2 = gx + 2 + Math.floor(dhash(vs + b * 13 + 994) * 13);
@@ -7462,7 +7813,7 @@ function buildLevel(idx) {
    * 逐级跌落，不再等宽矩形柱体上下贯通。主路单步上升 ≤2 格、缺口 ≤3 格（reach-check 裁决）。
    * 蓝图数量冻结：敌18+炮塔1、笼5+隐藏1、旗3+终点、桶7、罐2、村民1（实体随地形移位）。 */
     const SURF = [
-      [0, 6, 30], [7, 19, 29], [26, 26, 29], [27, 30, 28], // A 教学高台（§124 骨架重做：整体抬升 2 格成三级台架 30/29/28，与 B 谷底 36 拉开 8 格振幅；§99 开局构图（台架→断崖木桥→东岸肩→踏步台地）关系不变、行位随迁）
+      [0, 6, 30], [7, 19, 30], [26, 26, 29], [27, 30, 28], // A 教学高台（§124 骨架重做：整体抬升 2 格成三级台架 30/29/28，与 B 谷底 36 拉开 8 格振幅；§99 开局构图（台架→断崖木桥→东岸肩→踏步台地）关系不变、行位随迁）；DEEP5-R2·晴雯 tx7 台阶抹平（主管裁决，据 r2-qingwen-tx7 预研改法①）：[7,19] 段地表 29→30 与出生段 [0,6] 行 30 齐平——原 tx7 整列 1 格上行台阶（步行撞停点 x=113.99）消除，出生→笼18 长直道成整段行 30 平面；[26,26] 东岸肩守行 29 不随降（与木桥面 29 同高直通、且 tx27 台地 28 的既有 1 格台阶不恶化为 2 格），桥西端与台架间因此成 1 格落差，登记于 r2-qingwen-tx7-build.md §4
       [31, 34, 31], [35, 36, 34], [37, 39, 36], [40, 43, 23], [44, 46, 36], [47, 49, 34], [50, 53, 32], // B 深谷（西 rim 31→谷底 36→东 rim 逐级回升；石柱 23 自谷底拔起）
       [54, 58, 37], [59, 60, 30], [61, 63, 28], [64, 66, 26], [67, 72, 24], [73, 78, 22], // C 瀑布盆地（凹 37）+中台地缓升（§124 骨架重做：盆地以东整体抬升 2 格成 D 高原宽基前坡 30→28→26→24→22，吊脚屋/石亭/旗/洞井随迁）
       [79, 82, 25], [83, 86, 23], [87, 91, 21], [92, 109, 20], [110, 111, 21], [112, 118, 22], [119, 125, 24], // D 高丘（西坡大踏步收分→丘顶台地 20→石像庭逐级东落）
@@ -8596,7 +8947,11 @@ const WEAPONS = {
   smg: { rate: 11, speed: 380, spread: 4, recoil: 5, sfx: 'smg', dmg: 1 },
   pistol: { rate: 12, speed: 380, spread: 3, recoil: 4, sfx: 'pistol', dmg: 1 },
 };
-const MELEE_CD = { lei: 0.25, bao: 0.3, huo: 0.32, niu: 0.34, fei: 0.26, ying: 0.3, guang: 0.25, kuai: 0.2, jet: 0.28, shuang: 0.24 };
+/* wave5·近战挥速统一：全员 0.25 秒＝约 4 挥/秒（证据：薛湘灵 wave4 动作审计
+ * 主表第 16 项——原版刀 4 点/1 格/约 4 挥/秒，甲级 Rambro 条目＋乙级通用近战
+ * 基准多角色一致；改前仅雷子 0.25 达标，鹰眼 0.30、火娃 0.32 慢于原版口径，
+ * 其余角色按人拉开冷却无原版据，一并统一为 0.25）。 */
+const MELEE_CD = { lei: 0.25, bao: 0.25, huo: 0.25, niu: 0.25, fei: 0.25, ying: 0.25, guang: 0.25, kuai: 0.25, jet: 0.25, shuang: 0.25 };
 const DEATH_WORDS = { lei: '雷子倒下了', bao: '爆妹倒下了', huo: '火娃倒下了', niu: '铁牛倒下了', fei: '飞刀客倒下了', ying: '鹰眼倒下了', guang: '光剑士倒下了', kuai: '快刀倒下了', jet: '飞行兵倒下了', shuang: '双枪手倒下了' };
 
 const Ent = {
@@ -9102,6 +9457,7 @@ Ent.updatePlayer = function updatePlayer(dt) {
       SFX.flex();
     } else if (p.onGround) {
       p.state = 'flex'; p.flexT = 0.6; SFX.flex();
+      p.sprintDir = 0; // DEEP5R3·锁存状态清除：进 flex 清冲刺锁存——flex 期间（0.6s）保持段不执行、sprintT 衰减归零但 sprintDir 无时限残留，脱离后持同向会无双击复活冲刺（苏三 r1b 审计 3b 扩围，与第二轮 climb/zipline 同口径）；只清 sprintDir，sprintT 仍按旧口径自然衰减
     }
   }
   if (p.state === 'flex') {
@@ -9230,6 +9586,7 @@ Ent.updatePlayer = function updatePlayer(dt) {
     // 第九十九轮：净空口径改「新增暴露带」（理由见 tryStand91 注）
     if (p.crouch && !map.rectHit(p.x, p.y - (28 - p.h), p.w, 28 - p.h)) { p.y -= (28 - p.h); p.h = 28; p.crouch = false; }
     p.state = 'climb'; p.ladderX = Math.floor(cx / TILE) * TILE + TILE / 2; p.vx = 0; p.vy = 0;
+    p.sprintDir = 0; // DEEP5R2·锁存状态清除：进梯清冲刺锁存——climb 期间保持段不执行、松键不清锁存，脱梯后单击同向会无双击复活冲刺（苏三 r1b 审计 3b）；只清 sprintDir，sprintT 仍按旧口径自然衰减
     return;
   }
 
@@ -9260,6 +9617,7 @@ Ent.updatePlayer = function updatePlayer(dt) {
         const dirX = Math.sign(dx) || 1;
         const goingDown = (dirX > 0 && pr.y2 > pr.y1) || (dirX < 0 && pr.y2 < pr.y1);
         p.state = 'zipline';
+        p.sprintDir = 0; // DEEP5R2·锁存状态清除：上索清冲刺锁存（同 climb 口径，苏三 r1b 审计 3b）；只清 sprintDir——本行下方抓索速度 ×1.5 消费的 sprintT 不动
         p.zip = { x1: pr.x1, y1: pr.y1, x2: pr.x2, y2: pr.y2, t, speed: lerp(120, 200, slope) * (p.sprintT > 0 ? 1.5 : 1), dirX, broken: false, ref: pr };
         pr.riderRef = p.zip;
         return;
@@ -9275,6 +9633,7 @@ Ent.updatePlayer = function updatePlayer(dt) {
   // 冲刺：双击方向（17.7）
   if ((Input.pressed.left && Input.tapCount.left >= 2) || (Input.pressed.right && Input.tapCount.right >= 2)) {
     p.sprintT = 0.45;
+    p.sprintDir = (Input.pressed.right && Input.tapCount.right >= 2) ? 1 : -1; // 走路慢修复：冲刺方向锁存（见下方保持段）
     // 第七十八轮：冲刺起步尘土（规范 2.4 的尘土半项补齐）
     for (let i = 0; i < 5; i += 1) this.particles.push({ x: p.x + p.w / 2 - p.face * rand(0, 6), y: p.y + p.h - rand(0, 3), vx: -p.face * rand(14, 42), vy: rand(-16, -4), t: 0, life: rand(0.25, 0.45), size: rand(1.5, 2.5), color: '#9A8A6A', grav: -20, type: 'dot' });
   }
@@ -9300,6 +9659,17 @@ Ent.updatePlayer = function updatePlayer(dt) {
   if (p.crouch && (!Input.down.down || !p.onGround)) tryStand91();
   if (!p.crouch && Input.down.down && p.onGround && p.state === 'normal') { p.y += (28 - CROUCH_H91); p.h = CROUCH_H91; p.crouch = true; }
   if (p.crouch) move = 0;
+  /* 走路慢修复（2026-12-02 用户真机反馈）：冲刺保持——双击触发后、同方向
+   * 持续按住期间冲刺不衰减（每步回满 sprintT）；松键、反向或下蹲（move=0）
+   * 即解除锁存，sprintT 按旧口径自然衰减收尾。根因：旧实现冲刺只有 0.45s
+   * 爆发窗且按住不刷新，实测双击后按住 3 秒平均速度仅 3.29–4.13 格/s、
+   * 冲刺活跃仅 28 步（0.47s），原版 5 格/s 冲刺档在实玩中不可达，持续移动
+   * 全靠压在原版带下半区的巡航分档（3.0/3.5/4.0 格/s）——量测与根因全文
+   * 见 feel-phase3/FIX_WALKSPEED.md。键位与双击触发判定（0.28s 窗）不动。 */
+  if (p.sprintDir !== 0) {
+    if (move === p.sprintDir) p.sprintT = 0.45;
+    else p.sprintDir = 0;
+  }
   const facePreMoveW3 = p.face; // 三期 wave3·D11：翻面前朝向快照——下方后翻判读须用它（见跳跃段注）
   if (move !== 0) p.face = move;
   const SPRINT_VX_W2 = 90; // 三期 wave2：冲刺统一绝对值 90px/s = 5 格/s（原版抽样 Bro 一致档，prep-speed-tiers.md §1.2），与常速脱钩、三人同值；雷子反推 ×1.67、鹰眼 ×1.43、火娃（现行 63）×1.43，倍率只是推论不写回代码
@@ -9524,7 +9894,7 @@ Ent.playerFire = function playerFire(dt) {
     const n = wep.pellets || 1;
     for (let i = 0; i < n; i += 1) {
       const a = baseA + rand(-spreadRad, spreadRad) + (n > 1 ? (i - (n - 1) / 2) * 0.045 : 0);
-      this.bullets.push({ x: mx, y: my, vx: Math.cos(a) * wep.speed, vy: Math.sin(a) * wep.speed, friendly: true, kind: 'bullet', dmg: wep.dmg, x0: mx, y0: my, closeDmg: wep.closeDmg || 0, closeRange: wep.closeRange || 0, t: 0, pierce: storm91 || undefined, boomR: storm91 ? 0.85 : 0, hitSet: storm91 ? new Set() : null }); // 三期 wave3·D2：通用子弹改读 WEAPONS.dmg（改前硬编码 1、本表 dmg 字段从未生效）；x0/y0+closeDmg 供贴脸档结算（仅 mg 带 closeDmg，余武器 closeDmg=0 恒走 dmg）
+      this.bullets.push({ x: mx, y: my, vx: Math.cos(a) * wep.speed, vy: Math.sin(a) * wep.speed, friendly: true, kind: 'bullet', dmg: wep.dmg, x0: mx, y0: my, closeDmg: wep.closeDmg || 0, closeRange: wep.closeRange || 0, t: 0, pierce: storm91 || undefined, boomR: storm91 ? 0.85 : 0, hitSet: storm91 ? new Set() : null, maxRangePx: def.weapon === 'mg' ? 12 * TILE : 0 }); // DEEP5·R1B 射程截断（薛湘灵）：仅 mg 子弹带 12 格（216px）弹程上限（含金属风暴同源 mg 弹），其余武器 maxRangePx=0 不截；截断结算见 updateProjectiles 子弹段（按距出膛点直线距离钳制+到期消亡）。三期 wave3·D2：通用子弹改读 WEAPONS.dmg（改前硬编码 1、本表 dmg 字段从未生效）；x0/y0+closeDmg 供贴脸档结算（仅 mg 带 closeDmg，余武器 closeDmg=0 恒走 dmg）
     }
     if (def.weapon === 'shotgun') { p.vx -= aim.x * 12; this.addShake(1); }
     SFX.shoot(wep.sfx, p.x);
@@ -9562,16 +9932,26 @@ Ent.playerMelee = function playerMelee(dt, wallDig = false) {
   if (p.meleeHoldT >= 0.25 && !p.holding && !p._grabbedThisHold) {
     const gx = p.face > 0 ? p.x + p.w : p.x - 16;
     const grabBox = { x: gx, y: p.y - 4, w: 16, h: p.h + 8 };
-    const target = this.enemies.find((e) => !e.dead && !e.gibbed && ['mook', 'dog', 'suicide', 'grenadier', 'scout'].includes(e.kind) && (e.state !== 'alert' || e.kind === 'suicide') && aabb(gx, p.y - 4, 16, p.h + 8, e.x, e.y, e.w, e.h));
+    /* wave5·抓活敌摘除未警觉限制：改前 alert 态（自爆兵除外）抓不到——原版
+     * 无此限制记载（乙级，薛湘灵 wave4 动作审计主表第 18 项：长按近战抓起
+     * 敌人/军犬/自爆兵投掷，未分警觉态）。现可抓种类清单不变（mook/dog/
+     * suicide/grenadier/scout），仅摘除 state 条件，警觉与未警觉同口径可抓。 */
+    const target = this.enemies.find((e) => !e.dead && !e.gibbed && ['mook', 'dog', 'suicide', 'grenadier', 'scout'].includes(e.kind) && aabb(gx, p.y - 4, 16, p.h + 8, e.x, e.y, e.w, e.h));
     const corpse = this.corpses.find((c) => c.kind === 'body' && aabb(gx, p.y - 4, 16, p.h + 8, c.x, c.y, c.w, c.h));
+    /* DEEP5·R4 春香（R-4 乙案·抓投开启）：引线尸（suicideBody）同入可抓
+     * 清单（原版证据中强：通用规则死活皆可抓投、专页无例外）。普通尸
+     * 优先序逐字不变——先按旧口径找 'body'，无普通尸时才找引线尸。
+     * 计时不停口径（主管裁决）：抓持/飞行中 c.t 在尸体更新首行无条件
+     * 递增、尸爆判定不豁免 held/thrown，到期照爆（见尸体更新 R4 注）。 */
+    const corpseR4 = corpse ? null : this.corpses.find((c) => c.kind === 'suicideBody' && aabb(gx, p.y - 4, 16, p.h + 8, c.x, c.y, c.w, c.h));
     if (target && aabb(gx, p.y - 4, 16, p.h + 8, target.x, target.y, target.w, target.h)) {
       p.holding = { type: 'enemy', ref: target };
       target.held = true;
-      if (target.kind === 'suicide' && target.fuseT < 0) target.fuseT = diff().suicideFuse;
+      if (target.kind === 'suicide' && target.fuseT < 0) { target.fuseT = diff().suicideFuse; SFX.fuse(); }
       p._grabbedThisHold = true;
-    } else if (corpse) {
-      p.holding = { type: 'corpse', ref: corpse };
-      corpse.held = true;
+    } else if (corpse || corpseR4) {
+      p.holding = { type: 'corpse', ref: corpse || corpseR4 };
+      (corpse || corpseR4).held = true;
       p._grabbedThisHold = true;
     } else {
       // 第八十轮·抓投扩容（审计 2.6 排期）：红油桶/白瓦斯罐可抓——优先级在
@@ -9628,7 +10008,7 @@ Ent.meleeSwing = function meleeSwing(fromFire) {
    * D 无据部分不自创——伤害仍 1 点、仅加位移与专属姿态。） */
   p.flyKick125 = !fromFire && p.sprintT > 0;
   if (p.flyKick125) { p.flyKickT125 = 0.16; SFX.kickSwing(p.x); } // W12：飞踢挥空风切（SFX2 关时 no-op，基线无此声）
-  p.meleeT = fromFire ? 1 / WEAPONS[def.weapon].rate : (MELEE_CD[p.charId] || 0.3);
+  p.meleeT = fromFire ? 1 / WEAPONS[def.weapon].rate : (MELEE_CD[p.charId] || 0.25); // wave5：回落值同统一挥速 0.25
   p.swingT = 0.16;
   p.swingActive = true;
   p.swingElapsed = 0;
@@ -10026,7 +10406,14 @@ Ent.spawnExplosion = function spawnExplosion(x, y, rPx, opts = {}) {
         return;
       }
       this.hurtPlayer('boom');
-    } else if (e.isEnemyLike) this.killEnemy(e, opts.cause || 'boom');
+    } else if (e.isEnemyLike) {
+      /* DEEP5·R3 薛湘灵：带 dmgEnemy 的爆炸（现仅榴弹 gl=15，Wiki Broddock
+       * 条目乙级原文 "About 15 damage per explosion"，主管裁决采信）走数值
+       * 结算 hurtEnemy，不再直杀——25 血大块头一发余 10、两发死；未带
+       * dmgEnemy 的其余爆炸（手雷/炸弹/导弹/桶等）维持直杀口径逐字不变。 */
+      if (opts.dmgEnemy) this.hurtEnemy(e, opts.dmgEnemy, opts.cause || 'boom');
+      else this.killEnemy(e, opts.cause || 'boom');
+    }
     else if (e.kind === 'devil') this.hurtDevil(e, 3);
   };
   for (const e of this.enemies) if (!e.dead && !e.gibbed) { e.isEnemyLike = true; hurt(e, false); }
@@ -10128,6 +10515,15 @@ Ent.activatePropane = function activatePropane(pr) {
    * 非原版明文。 */
   pr.igniteT = 1.0;
 };
+/* wave5·飞行丙烷爆炸结算单一入口：时尽自爆与硬撞即爆共用——粘敌按
+ * 'launch' 结算并计 launchKills、爆炸本体 spawnExplosion(2.6 格/大爆/
+ * cause 'propane')，两条路径逐项同口径，不许分叉另写。 */
+Ent.explodeFlyingPropane = function explodeFlyingPropane(pr) {
+  if (pr.dead) return;
+  pr.dead = true;
+  if (pr.attachedEnemy && !pr.attachedEnemy.dead) { this.killEnemy(pr.attachedEnemy, 'launch'); this.stats.launchKills += 1; }
+  this.spawnExplosion(pr.x + 6, pr.y + 8, 2.6 * TILE, { big: true, cause: 'propane' });
+};
 Ent.updateBarrels = function updateBarrels(dt) {
   for (const b of this.barrels) {
     if (b.dead) continue;
@@ -10222,7 +10618,28 @@ Ent.updateBarrels = function updateBarrels(dt) {
         if (e.dead || e.gibbed || pr.attachedEnemy === e) continue;
         if (aabb(pr.x, pr.y, pr.w, pr.h, e.x, e.y, e.w, e.h)) { pr.attachedEnemy = e; e.attachedToPropane = pr; }
       }
-      if (this.map.solidPx(pr.x + (pr.vx > 0 ? pr.w + 2 : -2), pr.y + 8)) { pr.vx *= -1; pr.dir *= -1; }
+      /* wave5·丙烷硬撞即爆（甲级：原版丙烷罐条目「沿阀门方向无视重力飞行、
+       * 撞硬物/时尽即爆」，薛湘灵动作审计主表第 22 项逐字可引；wave4 复盘会
+       * 纠分级甲级立项）：前方探点撞实心时按格划界——不可破坏障碍（钢
+       * M_STEEL/基岩 M_BED/界外（get 恒回基岩）/旗座 protect 保护格）即爆，
+       * 走 explodeFlyingPropane 与时尽同口径结算；可破坏地形（土/木/石/脚手
+       * 架等）维持现行反弹。划界量测（基线 09347a81 实飞）：L1 三只丙烷自然
+       * 飞行路径内实际撞格只有石材（112,19 与 232,38）/脚手架（173,23）/
+       * 木（165,23），全为可破坏格、无一撞钢/基岩/保护格——本改动在自然路
+       * 径上不触发，硬撞即爆只对玩家投掷/改道飞向钢旗座、索道钢基座等情形
+       * 生效，骑乘自然路径无必死点。
+       * 同帧优先序（量测定）：碰撞结算在本帧骑乘判定之前（沿现行代码序：
+       * 碰撞段在骑乘段上方）——硬撞帧先爆、骑乘者不吃当帧载移，落在 2.6 格
+       * 爆炸范围内按爆炸口径结算（玩家一击致命口径下死亡，与原版可骑乘＋
+       * 撞硬物即爆并存同理）。 */
+      const probeXW5 = pr.x + (pr.vx > 0 ? pr.w + 2 : -2);
+      if (this.map.solidPx(probeXW5, pr.y + 8)) {
+        const ptxW5 = Math.floor(probeXW5 / TILE), ptyW5 = Math.floor((pr.y + 8) / TILE);
+        const pmW5 = this.map.get(ptxW5, ptyW5);
+        if (pmW5 === M_STEEL || pmW5 === M_BED || this.map.protect.has(this.map.idx(ptxW5, ptyW5))) this.explodeFlyingPropane(pr);
+        else { pr.vx *= -1; pr.dir *= -1; }
+      }
+      if (pr.dead) continue; // 硬撞已爆：本帧不再走骑乘/时尽段
       // 骑乘：玩家站上
       const p = this.player;
       if (p && !p.dead && p.state !== 'mech' && Math.abs((p.x + p.w / 2) - (pr.x + pr.w / 2)) < 14 && Math.abs((p.y + p.h) - pr.y) < 8 && p.vy >= 0) {
@@ -10230,11 +10647,7 @@ Ent.updateBarrels = function updateBarrels(dt) {
         pr.rider = p;
       } else pr.rider = null;
       if (pr.flyT > 1.3 && pr.flyT < 1.6) pr.warnT = pr.flyT; // 爆前 0.3s 闪烁（渲染层读取 flyT）
-      if (pr.flyT >= 1.6) {
-        pr.dead = true;
-        if (pr.attachedEnemy && !pr.attachedEnemy.dead) { this.killEnemy(pr.attachedEnemy, 'launch'); this.stats.launchKills += 1; }
-        this.spawnExplosion(pr.x + 6, pr.y + 8, 2.6 * TILE, { big: true, cause: 'propane' });
-      }
+      if (pr.flyT >= 1.6) this.explodeFlyingPropane(pr); // wave5：时尽自爆与硬撞共用结算入口（口径逐项不变）
     } else {
       /* 第一百二十轮·K6 丙烷罐同口径可推动（与油桶并轨，见上）：
        * 推动只给水平速度、不点火不激活（activatePropane 仍只认受击/
@@ -10276,8 +10689,21 @@ Ent.killEnemy = function killEnemy(e, cause) {
   this.gib(e.x + e.w / 2, e.y + e.h / 2, alienBlood);
   SFX.killMark(e.x); // W12：击杀确认音（与 yell 叠加，SFX2 关时 no-op）
   SFX.yell(e.x);
+  /* DEEP5·R4-5 春香（mook 爆炸杀留尸漏网修复，苏三 r4-susan-mookbody 第四节
+   * 施工面、主管已裁）：炸碎清单自 R2/R3 自爆兵支内提升到函数顶部，供
+   * §119 通用 body 支与自爆兵支共用同一份清单（防双清单漂移）；集合内容
+   * 逐字不变，共享探针 tools/probe-giblist-scan.js 的集合断言口径不变。 */
+  const GIB_CAUSES_R3 = ['boom', 'barrel', 'propane', 'rocket', 'grenade', 'gl', 'bomb', 'enemyRocket', 'suicide', 'storm', 'truck', 'airstrike', 'mechBoom', 'mechFall', 'mechCrush', 'bossChain', 'bossDown', 'intercept', 'heliDown', 'heliWreck', 'sendoff'];
   // 尸体（可抓投/挡玩家子弹/军犬扑食/手雷兵掉雷）
-  if (['mook', 'grenadier', 'rocket', 'scout', 'shield', 'ninja'].includes(e.kind)) {
+  /* DEEP5·R4-5 春香：body 支加死因门——死因命中炸碎清单（凡经
+   * spawnExplosion 结算的 21 因，R3 甲案口径）时不推 body，只留上方
+   * gib() 的血泊＋碎块粒（原版通用规则「被炸碎的敌人不再留尸」：乙级
+   * 主据＋甲级旁证四条，苏三评估单定性漏网）。乙类死因（shot/melee/
+   * flame/throw/burn 等）留尸逐值不变；§119 存续 life=9999 不动；掷弹兵
+   * 死时掉 1 颗活雷支在下方独立、无条件，不受本门影响（原版明载掷弹兵
+   * 被炸碎仍掉 1 颗雷）。边界：flame 不入清单、在场尸二次炸碎不并案、
+   * 直死三路不动（均按苏三评估单 4.3 写死）。 */
+  if (['mook', 'grenadier', 'rocket', 'scout', 'shield', 'ninja'].includes(e.kind) && !GIB_CAUSES_R3.includes(e.cause)) {
     /* 第一百一十九轮·尸体持久（用户纠正 + 原版考据）：body 尸体原 life=14
      * 到期消失——原版尸体是持久物理对象（可抓投、军犬扑食，《武装原型
      * 玩法拆解》补遗），与血泊同理整关留存。§119 自查：§117 死敌条目
@@ -10288,7 +10714,35 @@ Ent.killEnemy = function killEnemy(e, cause) {
   if (e.kind === 'grenadier') { // 死亡掉已拉弦手雷（18.3）
     this.grenades.push({ x: e.x + 6, y: e.y + 10, vx: 0, vy: 0, r: 3, fuse: 0.8, kind: 'grenade', friendly: false, bounce: 0 });
   }
-  if (e.kind === 'suicide' && e.fuseT >= 0) { e.gibbed = false; e.dead = true; e.downT = diff().suicideDown; /* 引线尸体延迟爆（更新循环处理） */ this.corpses.push({ kind: 'suicideBody', x: e.x, y: e.y + e.h - 10, w: e.w + 4, h: 10, t: 0, life: 3, ref: e, dead: true }); }
+  if (e.kind === 'suicide') {
+    /* DEEP5·R2 春香（suicide-death-spec S1/S2/S4，主管裁决统一 1.5s）：
+     * S4 先判：死因属「能炸碎尸体」的爆炸类攻击者不留尸、不死后爆（原版
+     * 甲级：被炸碎者不再留尸、其爆炸不伤玩家；硬实现三无）。清单以现行
+     * cause 词表为准——boom 为 spawnExplosion 缺省死因，含桶/罐/导弹/
+     * 手雷/榴弹/集束/敌导弹/连锁殉爆各路；flame 不入列（原版明载火焰
+     * 引爆尸体、与炸碎反向）。清单外死因（shot/melee/flame/throw/burn 等）
+     * 照常走 S1。 */
+    /* DEEP5·R3 春香（复审登记项 3，主管裁决甲案）：准入标准改以结算路径
+     * 为准——凡经 spawnExplosion 到达 killEnemy 的死因一律入炸碎清单。
+     * R2 清单外 9 因（storm/truck/airstrike/mechBoom/mechFall/mechCrush/
+     * bossChain/bossDown/intercept）全入；src/05 直升机三因（heliDown/
+     * heliWreck/sendoff）同走 spawnExplosion、一并入列。防漏列靠探针
+     * 静态扫描断言（probe-r3.js：全仓 spawnExplosion cause 取值集合与
+     * 本清单集合比对，新增 cause 未登记即红），不靠人工记忆维护本表。 */
+    /* 清单常量 GIB_CAUSES_R3 已提升至 killEnemy 函数顶部（DEEP5·R4-5，
+     * 与 §119 body 支共用同一份、防双清单漂移；本支判读逐字不变）。 */
+    if (!GIB_CAUSES_R3.includes(e.cause)) {
+      /* S1：留尸条件放宽为「被杀即留尸」——删改前 fuseT>=0 门槛（未点火
+       * 被远距离射杀者改前不留尸不爆，与原版「被杀后仍爆炸」甲级条目
+       * 未附点火条件相悖）。S2：延迟在生成时快照进尸体 downT（统一
+       * 1.5s），更新循环只读快照、不再现读 diff()；推迟上限 downCap=
+       * 快照+1.5（S3 本作口径）；life=快照+推迟上限+1=4，防尸体先被
+       * 寿命过滤吞掉而不爆。改前 e.downT 死字段（全仓无消费）随之取消。 */
+      e.gibbed = false; e.dead = true;
+      const sdR2 = diff().suicideDown;
+      this.corpses.push({ kind: 'suicideBody', x: e.x, y: e.y + e.h - 10, w: e.w + 4, h: 10, t: 0, life: sdR2 + 1.5 + 1, downT: sdR2, downCap: sdR2 + 1.5, ref: e, dead: true });
+    }
+  }
   if (e.kind === 'xeno') { // 酸溅 0.8 格
     const tx = Math.floor((e.x + e.w / 2) / TILE), ty = Math.floor((e.y + e.h) / TILE);
     this.map.damage(tx, ty, 1);
@@ -10475,6 +10929,16 @@ Ent.updateEnemies = function updateEnemies(dt) {
       e.vy += GRAV * dt; if (e.vy > 460) e.vy = 460;
       if (e.state !== 'climbWall') physMove(e, dt, this.map);
     }
+    /* DEEP5·R4 春香（坠亡丙案·只修不可达）：下行坠世支改前不可达——图外
+     * get() 恒 M_BED 实心，physMove 的 Y 轴 snap 把坠出者接在基岩顶面
+     * （脚底恰 = rows*TILE-0.01、onGround=true），y 永不冲过 +60 阈值，
+     * 活体站隐形基岩永不死（R4 证据：竖井挖穿/图外直置 600 帧双证）。
+     * 补跨底面检测：与重力支同作用域（noGrav/worm/贴顶 xeno/climbWall
+     * 不入列），着地且脚底贴世界底边者按坠世支现文结算（dead/gibbed/
+     * kills+1、无尸无爆）。合法地面最深为底行瓦顶面（脚底=(rows-1)*TILE），
+     * 与底边差一整格、不误伤；被掷支（上方 thrown 独立支先行 continue）
+     * 与尸体路均不在此列、逐值不变。 */
+    if (!e.dead && !e.noGrav && e.kind !== 'worm' && !(e.kind === 'xeno' && e.ceiling) && e.state !== 'climbWall' && e.onGround && e.y + e.h > this.map.rows * TILE - 1) { e.dead = true; e.gibbed = true; this.stats.kills += 1; }
     if (e.y > this.map.rows * TILE + 60 && !e.dead) { e.dead = true; e.gibbed = true; this.stats.kills += 1; }
   }
   // 破胸而出
@@ -11908,6 +12372,15 @@ Ent.updateProjectiles = function updateProjectiles(dt) {
     bl.t += dt;
     if (bl.kind === 'knife') bl.vy += 300 * dt;
     bl.x += bl.vx * dt; bl.y += bl.vy * dt;
+    /* DEEP5·R1B 射程截断：带 maxRangePx 的子弹（仅 mg）本帧位移后若距出膛点
+     * (x0/y0) 超过上限，把位置沿弹道钳回上限点并置 rangeDead——本帧命中判定
+     * 仍在钳制点照常走完（12 格整处的目标可命中），帧末统一消亡（见下方
+     * rangeDead 结算）。无 maxRangePx 的子弹（榴弹走 grenades、导弹走
+     * missiles、霰弹/手枪/冲锋枪等同走 bullets 但 maxRangePx=0）不进此支。 */
+    if (bl.maxRangePx && bl.x0 !== undefined) {
+      const rd = Math.hypot(bl.x - bl.x0, bl.y - bl.y0);
+      if (rd > bl.maxRangePx) { bl.x = bl.x0 + (bl.x - bl.x0) / rd * bl.maxRangePx; bl.y = bl.y0 + (bl.y - bl.y0) / rd * bl.maxRangePx; bl.rangeDead = true; }
+    }
     // 命中地形
     if (map.solidPx(bl.x, bl.y)) {
       // 第九十一轮：金属风暴爆裂弹撞地形即爆（小半径、自伤豁免，见 spawnExplosion）
@@ -11956,6 +12429,23 @@ Ent.updateProjectiles = function updateProjectiles(dt) {
     if (bl.dead) continue;
     // 尸体挡玩家子弹（19.5）
     for (const c of this.corpses) {
+      /* DEEP5·R2 春香（suicide-death-spec S3）：引线尸体同入挡弹——玩家
+       * 子弹（kind==='bullet'）命中即灭（不再穿尸），并给该尸体累加推迟：
+       * 每发 +0.25s、累加上限 +1.5s（downCap 封顶）。逐发量与上限为本作
+       * 口径、原版无逐发数（原版甲级仅「持续射击其尸体可推迟爆炸」），
+       * 不许写作原版值。边界：仅玩家子弹一路；近战/火焰/敌弹/爆炸打尸
+       * 体均不推迟。掷弹兵尸体掉雷的 body 支在下方原样保留、不受影响。 */
+      if (c.kind === 'suicideBody' && !c.held && bl.kind === 'bullet') {
+        if (aabb(bl.x - 2, bl.y - 2, 4, 4, c.x, c.y, c.w, c.h)) {
+          bl.dead = true;
+          const baseR2 = c.downT !== undefined ? c.downT : diff().suicideDown;
+          const capR2 = c.downCap !== undefined ? c.downCap : baseR2 + 1.5;
+          c.downT = Math.min(baseR2 + 0.25, capR2);
+          this.burst(bl.x, bl.y, { n: 2, colors: ['#FFE14D'], sp0: 20, sp1: 50, s0: 1, s1: 1, l0: 0.1, l1: 0.2, grav: 0, type: 'spark' });
+          break;
+        }
+        continue;
+      }
       if (c.kind !== 'body' || c.held) continue;
       if (aabb(bl.x - 2, bl.y - 2, 4, 4, c.x, c.y, c.w, c.h)) {
         bl.dead = true;
@@ -12003,6 +12493,7 @@ Ent.updateProjectiles = function updateProjectiles(dt) {
     if (this.boss && this.boss.active && !this.boss.dead && aabb(bl.x - 2, bl.y - 2, 4, 4, this.boss.x, this.boss.y, this.boss.w, this.boss.h)) { bl.dead = true; this.hurtBoss(bulletDmgW3(bl), bl.x, bl.y); continue; }
     // 命中敌方导弹（可击毁）
     for (const m of this.missiles) if (!m.friendly && !m.dead && Math.hypot(m.x - bl.x, m.y - bl.y) < 7) { bl.dead = true; m.dead = true; this.spawnExplosion(m.x, m.y, 0.8 * TILE, { cause: 'intercept' }); break; }
+    if (bl.rangeDead) bl.dead = true; // DEEP5·R1B：mg 弹程到限消亡（位置已钳至 12 格整）
     if (bl.t > 1.6) bl.dead = true;
   }
   this.bullets = this.bullets.filter((b) => !b.dead);
@@ -12184,6 +12675,29 @@ Ent.updateProjectiles = function updateProjectiles(dt) {
         f.dead = true; break;
       }
     }
+    /* DEEP5·R1B 火焰点桶（薛湘灵，按春香定性·机制缺口）：改前火焰循环不遍历
+     * barrels/propanes，火焰穿桶而过、900 帧实测桶计时恒 -1。现补既有入口复用：
+     * 友方火焰粒命中桶走 hitBarrel('flame')——红桶即爆、灰桶 burnT=1.0 延迟、
+     * 酸桶走既有酸池支；命中丙烷走 activatePropane（igniteT=1.0 中间态后起飞）。
+     * 防逐粒重入：灰桶已挂 burnT 时只吞粒不重走 hitBarrel（否则第二粒会绕过
+     * burnT<0 守卫直落 explodeBarrel 把 1 秒延迟打成即爆）；丙烷 activatePropane
+     * 自带 igniteT>=0 守卫、重复命中不重置计时。命中即吞粒（同烧笼口径）。 */
+    if (!f.dead && f.friendly) {
+      for (const b of this.barrels) if (!b.dead && !b.held && aabb(f.x - 2, f.y - 2, 4, 4, b.x, b.y, b.w, b.h)) { if (!(b.kind === 'grey' && b.burnT >= 0)) this.hitBarrel(b, 'flame'); f.dead = true; break; }
+      if (!f.dead) for (const pr2 of this.propanes) if (!pr2.dead && !pr2.flying && !pr2.held && aabb(f.x - 2, f.y - 2, 4, 4, pr2.x, pr2.y, pr2.w, pr2.h)) { this.activatePropane(pr2); f.dead = true; break; }
+    }
+    /* DEEP5·R4 春香（R-4 丙案·火焰引爆）：改前火焰循环不扫 corpses，引线
+     * 尸点不着（R4 证据：友方火焰直喂 60 帧无提前爆）。原版证据中（喷火
+     * 可引爆尸体，甲级条目转述）。现补：友方火焰粒命中未抓持引线尸即时
+     * 引爆——时序按既有点火口径定：红桶火焰命中即爆同路（引线尸本体即
+     * 炸弹、无灰桶式延迟支），结算与引线到期同路（spawnExplosion、
+     * cause='suicide'、同爆心同半径）；命中即吞粒（同点桶口径）。
+     * boomedR4 防同帧尸爆判定二次引爆；普通尸（kind='body'）不入本支、
+     * 逐值不变，引线尸自身的 downT 计时尸爆路逐字不变（本支只加火焰
+     * 一路）；敌方火焰不入列（同点桶 friendly 门控）。 */
+    if (!f.dead && f.friendly) {
+      for (const c of this.corpses) if (c.kind === 'suicideBody' && !c.held && !c.boomedR4 && aabb(f.x - 2, f.y - 2, 4, 4, c.x, c.y, c.w, c.h)) { c.boomedR4 = true; c.life = 0; this.spawnExplosion(c.x + 6, c.y + 4, 2.4 * TILE, { big: true, cause: 'suicide' }); f.dead = true; break; }
+    }
     // 第八十一轮·火焰烧笼（同投射物口径补齐）：旧实现火焰粒子穿笼而过、
     // 火焰英雄对笼无直接作用。接触按 0.05/粒累积（60 粒/秒 → 约 0.7s 烧破 hp2）。
     if (!f.dead && f.friendly) {
@@ -12235,7 +12749,7 @@ Ent.detonateGrenade = function detonateGrenade(g) {
     if (this.player && !this.player.dead && Math.hypot(this.player.x + 6 - g.x, this.player.y + 16 - g.y) < 16) this.hurtPlayer('acid');
     return;
   }
-  if (g.kind === 'shell') { this.spawnExplosion(g.x, g.y, 1.4 * TILE, { cause: 'gl' }); return; }
+  if (g.kind === 'shell') { this.spawnExplosion(g.x, g.y, 2 * TILE, { cause: 'gl', dmgEnemy: 15 }); return; } // DEEP5·R3 薛湘灵：半径 1.4→2.0 格（36px，Wiki Broddock 条目乙级原文 "Explosion radius is about 2 blocks"，主管裁决采信立项；挖土同径随行、与手雷口径一致）；dmgEnemy=15 同条目伤害原文，结算见 spawnExplosion hurt 支
   if (g.kind === 'bomb') { this.spawnExplosion(g.x, g.y, (g.boomR || 2.2) * TILE, { big: true, cause: 'bomb' }); return; }
   this.spawnExplosion(g.x, g.y, 2.2 * TILE, { cause: 'grenade' });
 };
@@ -12480,10 +12994,11 @@ Ent.updateZones = function updateZones(dt) {
           if (c.armPlayerW4) { this.hurtPlayer('throw'); c.thrown = false; c.vx = 0; c.vy = 0; }
         } else c.armPlayerW4 = true;
       }
-      if (this.map.rectHit(c.x, c.y, c.w, c.h)) { c.thrown = false; c.vx = 0; c.vy = 0; } // 三期 wave3·D2 连带修复：投掷结束（落地/撞墙）时速度一并清零——改前只清 thrown 标志、vx=300 永久残留（静止尸体仍带投掷速度字段，probe123-3e 读到残值判红；非投掷态尸体本就不消费 vx，清零无行为变化，投掷中的位移/击杀结算不变）
+      if (this.map.rectHit(c.x, c.y, c.w, c.h)) { c.thrown = false; c.vx = 0; c.vy = 0; if (c.kind === 'suicideBody' && !c.boomedR4) { c.boomedR4 = true; c.life = 0; this.spawnExplosion(c.x + 6, c.y + 4, 2.4 * TILE, { big: true, cause: 'suicide' }); } } // 三期 wave3·D2 连带修复：投掷结束（落地/撞墙）时速度一并清零——改前只清 thrown 标志、vx=300 永久残留（静止尸体仍带投掷速度字段，probe123-3e 读到残值判红；非投掷态尸体本就不消费 vx，清零无行为变化，投掷中的位移/击杀结算不变）。DEEP5·R4 春香（R-4 乙案·落地结算，主管裁决）：被掷引线尸落地即爆、走既有被掷路（Wiki 甲级「被掷落地即爆」，与活体被掷坠落爆同路），不转尸体计时路；图外基岩实心使掷出世界者同经本支 rectHit 触发、与活体被掷图外爆同终局。boomedR4 防同帧尸爆判定二次引爆。飞行中计时不停：未落地前到期仍走下方尸爆判定空中结算
     }
-    if (c.kind === 'suicideBody' && c.t > diff().suicideDown) {
+    if (c.kind === 'suicideBody' && !c.boomedR4 && c.t > (c.downT !== undefined ? c.downT : diff().suicideDown) && c.y <= this.map.rows * TILE + 40) { // DEEP5·R2：读生成时快照 downT（含 S3 射尸推迟累加），不再现读 diff()；无快照的旧尸体回落现行难度值。DEEP5·R3 春香（复审 R-3）：尸爆判定加出界豁免——坠出世界即终局、不再引爆；旧口径下重力支出界支同轮先置 c.t=c.life、其后本判定仍读 t>downT 成立，会以图外坐标多调一次 spawnExplosion，与出界支「坠出世界即清」注释口径不符（豁免置于判定处而非出界支：图外基岩实心使尸体亦可能滞留阈值下沿走计时支，判定处豁免两路全覆盖；图内落点引爆口径不变）。DEEP5·R4 春香：boomedR4 为被掷落地/火焰两路已结算标记，防同帧二次引爆，计时口径本身逐字不变；抓持中到期照爆（计时不停，主管裁决）——爆时同步清玩家举持态（同桶举持中被引爆口径，防悬空 holding 指向已清尸体）
       c.life = 0;
+      if (c.held) { c.held = false; if (this.player && this.player.holding && this.player.holding.ref === c) this.player.holding = null; }
       this.spawnExplosion(c.x + 6, c.y + 4, 2.4 * TILE, { big: true, cause: 'suicide' });
     }
   }
@@ -12702,6 +13217,41 @@ function flashOverlay78(g, e, img, x, y, w, h) {
   g.drawImage(whiteVariant78(img), x, y, w, h);
   g.globalAlpha = 1;
 }
+/* DEEP5·R4 杨玉环·B4 明度对比专项（C7）：敌方人形可读性——暗描边＋压暗。
+ * 根因量测（r4-yangyuhuan-b4.md 第一节，Rec601 明度、stand/run 帧不透明像素）：
+ * 原版精灵平均明度 普通兵 54.6／自爆兵 73.0／Rambro 74.8、轮廓明度 47–83，
+ * 对原版植被类明度 107–133，比值 0.47–0.65（暗剪影压亮植被）；
+ * 我方自爆兵池化 85.3 对我方植被 86.4 ≈ 0.99（融区 1.0–1.2 正中）、
+ * 普通兵池化 115.5 且轮廓明度 107.7（无暗描边、轮廓先融）；
+ * 英雄三人池化 58.7 ≈ 原版带、源图自带近黑描边，不在本件射程。
+ * 手法（只走 drawEnemy 通用人形路径的 opts.shadeB4，英雄/POW 零改动）：
+ * ①暗描边：近黑剪影（#101408）以 1 设备 px 四邻偏移垫底——补普通兵缺失的
+ *   暗轮廓（原版轮廓暗占比 <60 明度达 41–68%，我方普通兵仅 23.5%）；
+ * ②压暗：本体之上叠同剪影黑色变体 alpha＝下表系数，使各种平均明度向
+ *   ≈57 收敛（原版精灵在其土面 35 与植被 116 的几何中点 ≈64，我方土面
+ *   36 与植被 86 的几何中点 ≈56——同为「背衬双侧的中点」读法）。
+ * 系数＝1−57/实测池化均值：mook 115.5→0.51、suicide 85.3→0.33、
+ * caller 113.9→0.50、shield 81.4→0.30、scout 81.2→0.30、rocket 74.5→0.23、
+ * grenadier 65.4→0.13；未列人形敌默认 0.25。纯绘制层：零数值/零 AI 改动，
+ * 受击白闪在其后绘制、不受影响；变体缓存与 whiteVariant78 同法。 */
+const _darkVarB4 = new WeakMap();
+function darkVariantB4(img) {
+  try {
+    let c = _darkVarB4.get(img);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = img.width || 1; c.height = img.height || 1;
+    const g2 = c.getContext('2d');
+    g2.drawImage(img, 0, 0);
+    g2.globalCompositeOperation = 'source-in';
+    g2.fillStyle = '#101408';
+    g2.fillRect(0, 0, c.width, c.height);
+    _darkVarB4.set(img, c);
+    return c;
+  } catch (err) { return img; }
+}
+const ENEMY_SHADE_B4 = { mook: 0.51, suicide: 0.33, caller: 0.50, shield: 0.30, scout: 0.30, rocket: 0.23, grenadier: 0.13, flyer: 0.51 };
+function enemyShadeB4(kind) { return ENEMY_SHADE_B4[kind] !== undefined ? ENEMY_SHADE_B4[kind] : 0.25; }
 /* 第九十四轮·原生分辨率烘焙：§70 起帧数据虽已是设备原生像素（帧高
  * 36 ≈ 设备 36.45），但 drawImage 把帧拉到 18×27 世界 px、再经复合
  * 倍率 SC=RENDER_SCALE×WORLD_ZOOM=1.35（桌面）/2.7（iOS）上屏，实
@@ -12826,7 +13376,20 @@ function drawHumanoid(g, spr, e, opts = {}) {
   g.save();
   if (face < 0) { g.translate(dx + dw, dy); g.scale(-1, 1); g.translate(-dx, -dy); }
   if (opts.alpha !== undefined) g.globalAlpha = opts.alpha;
+  if (opts.shadeB4) { // DEEP5·R4·B4：暗描边垫底（1 设备 px 四邻近黑剪影，本体外露 1px 成轮廓环）
+    const qB4 = 1 / SC94, dkB4 = darkVariantB4(disp94);
+    g.drawImage(dkB4, dx - qB4, dy, dw, dh);
+    g.drawImage(dkB4, dx + qB4, dy, dw, dh);
+    g.drawImage(dkB4, dx, dy - qB4, dw, dh);
+    g.drawImage(dkB4, dx, dy + qB4, dw, dh);
+  }
   g.drawImage(disp94, dx, dy, dw, dh);
+  if (opts.shadeB4) { // DEEP5·R4·B4：压暗叠层（同剪影黑变体 alpha＝enemyShadeB4 系数，明度乘 (1−alpha)）
+    g.save();
+    g.globalAlpha = (opts.alpha !== undefined ? opts.alpha : 1) * opts.shadeB4;
+    g.drawImage(darkVariantB4(disp94), dx, dy, dw, dh);
+    g.restore();
+  }
   if (e.flashT > 0) { // 第七十八轮：受击亮白闪（与本体同变换/同吸附原点）
     g.globalAlpha = Math.min(1, e.flashT / 0.09) * 0.92;
     g.drawImage(whiteVariant78(disp94), dx, dy, dw, dh);
@@ -13476,7 +14039,7 @@ Ent.drawEnemy = function drawEnemy(g, e) {
   }
   if (e.kind === 'flyer') {
     const spr = EnemySpr.mook;
-    drawHumanoid(g, spr, e, { arm: true });
+    drawHumanoid(g, spr, e, { arm: true, shadeB4: enemyShadeB4('flyer') });
     // 喷气背包
     g.fillStyle = '#5A5A56'; g.fillRect(e.x + (e.face > 0 ? -3 : e.w - 1), e.y + 8, 4, 12);
     if (Math.floor(this.time * 10) % 2) { g.fillStyle = '#FF9E1B'; g.fillRect(e.x + (e.face > 0 ? -3 : e.w - 1), e.y + 20, 3, 4); }
@@ -13507,7 +14070,7 @@ Ent.drawEnemy = function drawEnemy(g, e) {
      * 手枪还击靠 muzzleT 引擎枪口焰）。 */
     const cspr = EnemySpr.caller || EnemySpr.mook;
     if (e.calling100 && cspr.call) {
-      drawHumanoid(g, cspr, e, { pose: cspr.call[Math.floor(this.time * 2.4) % 2] });
+      drawHumanoid(g, cspr, e, { pose: cspr.call[Math.floor(this.time * 2.4) % 2], shadeB4: enemyShadeB4(e.kind) });
       const cxp = e.x + e.w / 2, cyp = e.y - 6;
       g.strokeStyle = 'rgba(255,225,77,0.85)';
       g.lineWidth = 1.2;
@@ -13520,7 +14083,7 @@ Ent.drawEnemy = function drawEnemy(g, e) {
         g.beginPath(); g.arc(cxp, cyp - 2, (0.5 - e.spawnFlashT) * 34 + 6, 0, Math.PI * 2); g.stroke();
       }
     } else {
-      drawHumanoid(g, cspr, e, {});
+      drawHumanoid(g, cspr, e, { shadeB4: enemyShadeB4(e.kind) });
     }
     this.drawEnemyBubble(g, e, bubble);
     return;
@@ -13583,7 +14146,7 @@ Ent.drawEnemy = function drawEnemy(g, e) {
      * 18×22 盒——实绘仅 ≈15px 高、横向再砍半，贴地时下半身被草唇与
      * 地形边沿吃没，读作半截入土。改走 drawHumanoid 自然高 + 脚底锚定
      * （与站/跑同口径），跪姿按帧内容高成比例呈现，不再压扁。 */
-    drawHumanoid(g, spr, e, { pose: spr.surrender[Math.floor(this.time * 2) % 2] });
+    drawHumanoid(g, spr, e, { pose: spr.surrender[Math.floor(this.time * 2) % 2], shadeB4: enemyShadeB4(e.kind) });
     return;
   }
   if (e.paraLandT > 0 && typeof ParaSpr100 !== 'undefined' && ParaSpr100 && ParaSpr100.collapse) {
@@ -13592,13 +14155,15 @@ Ent.drawEnemy = function drawEnemy(g, e) {
     const s = WORLD_H95 / 51;
     g.drawImage(fr, e.x + e.w / 2 - fr.width * s / 2, e.y + e.h - fr.height * s, fr.width * s, fr.height * s);
   }
-  drawHumanoid(g, spr, e, { arm: e.state === 'alert' || e.state === 'curious' });
+  drawHumanoid(g, spr, e, { arm: e.state === 'alert' || e.state === 'curious', shadeB4: enemyShadeB4(e.kind) });
   if (e.kind === 'shield' && e.hasShield) {
     g.drawImage(ShieldSpr, e.x + (e.face > 0 ? e.w - 3 : -9), e.y + 6, 16, 16);
   }
   if (e.kind === 'suicide') {
-    // 炸药背心
-    g.fillStyle = '#8F1D22'; g.fillRect(e.x + 1, e.y + 13, 10, 8);
+    // 炸药背心（DEEP5·R4·B4 服色微调：#8F1D22→#6E1418，明度 63.7→47.3——背心为
+    // 代码直绘、不经 drawHumanoid 压暗，旧色恰与崖面植被/土面同明度带，是自爆兵
+    // 躯干框 C≈1.0 的主导项；压暗后红色相不变、引线闪烁 #FF3B30 信号色不动）
+    g.fillStyle = '#6E1418'; g.fillRect(e.x + 1, e.y + 13, 10, 8);
     if (e.fuseT >= 0 && Math.floor(this.time * 10) % 2) { g.fillStyle = '#FF3B30'; g.fillRect(e.x + 4, e.y + 9, 4, 3); }
   }
   if (e.attached) g.drawImage(FacehuggerSpr.attached, e.x + e.w / 2 - 6, e.y + e.h - 25, 12, 9);
@@ -13675,6 +14240,7 @@ const Game = {
   time: 0,
   cardT: 0,
   deathT: -1,
+  respawnFx: null, // 第五轮·孙玉姣：检查点重生演出层状态（停顿→甩镜→旗旁就位）；非空时有命重生不走 deathT 裸等待，命尽转失败屏仍走 deathT 1.05 秒
   goT: 0, // 第四轮·孙玉姣续单：失败屏自动推进计时（进入失败屏起计，3.99 秒自动推进；死亡 1.05＋3.99＝5.04 秒对齐原版死亡→倒计时起点）
   cdT: 0, // 第四轮·孙玉姣续单：命尽重开倒计时计时（仅命尽重开路径，3-2-1 共 1.44 秒，分段 0.56／0.40／0.48）
   cdDigit: 0, // 倒计时当前数字（3／2／1），供绘制与探针读数
@@ -13718,6 +14284,7 @@ function startLevel(idx) {
   Game.levelTime = 0;
   Game.combo = 0; Game.maxCombo = 0; Game.comboT = 0; Game.lastKillCount = 0;
   Game.deathT = -1;
+  Game.respawnFx = null; // 第五轮·孙玉姣：入关清演出层残留
   Game.goT = 0; Game.cdT = 0; Game.cdDigit = 0; Game.cdGoT = 0;
   Ent.setPlayer(Ent.randomBroId(), parsed.playerStart.x, parsed.playerStart.y);
   Game.camX = clamp(Ent.player.x - VIEWW / 2, 0, parsed.cols * TILE - VIEWW);
@@ -13769,7 +14336,22 @@ Ent.events.onPlayerDead = function onPlayerDead(cause) {
   } else {
     Game.lives -= 1;
   }
-  Game.deathT = 1.05;
+  /* 第五轮·孙玉姣：检查点重生演出层分流——将有命重生（普通难度命数＞0；
+   * 铁人角色池非空，与 handleRespawn 既有判定同口径）不再走 1.05 秒裸等待，
+   * 改走「现场停顿→镜头甩回→旗旁就位」演出层，总时长随旗距落在
+   * 0.30–1.08 秒（原版甲级带 0.3–1.1 秒，锚见 wave4-xiaoqing-report 第一节）；
+   * 1.08 秒是原版远旗样本总长、不是常数，禁抄定值（口径表见
+   * wave5-sunyujiao-report 第一节）。将命尽转失败屏时仍走原 1.05 秒，
+   * 命尽重开 390 帧口径不受扰。 */
+  const ironNow = G.save.difficulty === 'iron';
+  const willRespawn = ironNow ? G.broPool().length > 0 : Game.lives > 0;
+  if (willRespawn && Game.state === 'play' && Game.parsed) {
+    Game.deathT = -1;
+    Game.respawnFx = makeRespawnFx();
+  } else {
+    Game.deathT = 1.05;
+    Game.respawnFx = null;
+  }
   Ent.shake = Math.max(Ent.shake, 3);
 };
 Ent.events.onRescue = function onRescue() {
@@ -13820,6 +14402,7 @@ function startExtract(f) {
    * 步行靠旗 (实测从出生点 x=36 走到终旗 x=4313 需约 61s, 撤离演出软锁)。
    * 撤离是演出态: 启动即取消死亡待处理并复活玩家 (无敌在下方置 999)。 */
   Game.deathT = -1;
+  Game.respawnFx = null; // 第五轮·孙玉姣：撤离启动同 deathT 一并取消重生演出层（同 §101 竞态口径）
   const pStart = Ent.player;
   if (pStart && pStart.dead) { pStart.dead = false; pStart.deadT = 0; }
   Ent.frozen = true;
@@ -14132,7 +14715,7 @@ function gameUpdate(dt) {
       }
       if (Game.comboT > 0) { Game.comboT -= dt; if (Game.comboT <= 0) Game.combo = 0; }
       Ent.update(dt, Game.parsed.map);
-      updateCamera(dt);
+      if (Game.respawnFx) updateRespawnFx(dt); else updateCamera(dt);
       // 音乐强度
       const b = Ent.boss;
       let inten = 0;
@@ -14179,6 +14762,44 @@ function gameUpdate(dt) {
     default: break;
   }
   inputEndFrame();
+}
+/* 第五轮·孙玉姣：检查点重生演出层——按死亡时镜头位与重生点镜头目标位
+ * 的旗距建状态：停顿段 0.14＋0.74×t 秒、甩动段 0.16＋0.04×t 秒，
+ * t＝钳制（旗距／两屏宽，0，1）；总时长 0.30–1.08 秒随旗距缩放。 */
+function makeRespawnFx() {
+  const rp = Ent.respawnPoint || { x: Game.parsed.playerStart.x, y: Game.parsed.playerStart.y };
+  const toX = clamp(rp.x - VIEWW / 2, 0, Math.max(0, Game.parsed.cols * TILE - VIEWW));
+  const toY = clamp(rp.y - VIEWH / 2, 0, Math.max(0, Game.parsed.rows * TILE - VIEWH));
+  const dist = Math.hypot(toX - Game.camX, toY - Game.camY);
+  const t = clamp(dist / (VIEWW * 2), 0, 1);
+  return {
+    phase: 'pause', t: 0,
+    pauseDur: 0.14 + 0.74 * t,
+    swingDur: 0.16 + 0.04 * t,
+    fromX: Game.camX, fromY: Game.camY, toX, toY,
+    rp: { x: rp.x, y: rp.y }, dist,
+  };
+}
+function updateRespawnFx(dt) {
+  const fx = Game.respawnFx;
+  if (!fx) return;
+  fx.t += dt;
+  if (fx.phase === 'pause') {
+    // 停顿段：镜头停在死亡现场（世界已由 Ent.update 照常推进），段末旗旁就位
+    if (fx.t >= fx.pauseDur) {
+      Ent.setPlayer(Ent.randomBroId(), fx.rp.x, fx.rp.y);
+      fx.phase = 'swing'; fx.t = 0;
+    }
+    return;
+  }
+  // 甩动段：新角色已在旗旁，镜头缓入缓出甩回；期间角色钉在旗旁待命
+  const p = Ent.player;
+  if (p && !p.dead) { p.x = fx.rp.x; p.y = fx.rp.y; p.vx = 0; p.vy = 0; }
+  const k = Math.min(1, fx.t / fx.swingDur);
+  const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  Game.camX = fx.fromX + (fx.toX - fx.fromX) * e;
+  Game.camY = fx.fromY + (fx.toY - fx.fromY) * e;
+  if (k >= 1) { Game.camX = fx.toX; Game.camY = fx.toY; Game.respawnFx = null; }
 }
 function handleRespawn() {
   const iron = G.save.difficulty === 'iron';
